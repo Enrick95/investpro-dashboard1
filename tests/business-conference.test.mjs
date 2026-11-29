@@ -3,51 +3,31 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 
-// investprotrading.fr/business (lien en bio TikTok « Invest Pro Trading Business ») : à l'arrivée, une invitation
-// à la prochaine conférence s'ouvre, sans date, avec le lien d'inscription LEK Academy.
+// investprotrading.fr/business : la conférence « Mon parcours » est terminée (29 novembre 2026). La page revient à son
+// état d'avant l'annonce : plus d'invitation à l'arrivée, plus de lien « Prochaine conférence » dans l'en-tête, plus
+// de bouton d'inscription en bas de page. Pour une prochaine conférence, l'historique Git garde l'invitation
+// (commits 541de11 et 74b1746) et les liens (5d80c95).
 const root = path.resolve(import.meta.dirname, "..");
 const html = fs.readFileSync(path.join(root, "public/business.html"), "utf8");
-const script = fs.readFileSync(path.join(root, "public/business-assets/conference.js"), "utf8");
-const css = fs.readFileSync(path.join(root, "public/business-assets/conference.css"), "utf8");
+const css = fs.readFileSync(path.join(root, "public/business-assets/business.css"), "utf8");
 
-test("the business page loads the conference invitation and its styles", () => {
-  assert.match(html, /<link rel="stylesheet" href="\/business-assets\/conference\.css\?v=[\w-]+">/);
-  assert.match(html, /<script defer src="\/business-assets\/conference\.js\?v=[\w-]+"><\/script>/);
-  assert.match(html, /<dialog id="business-conference" class="biz-conference"[^>]* data-enabled="true">/);
-  for (const name of ["biz-conference", "biz-conference-next", "biz-conference-register", "biz-conference-later"]) {
-    assert.match(css, new RegExp(`\\.${name}\\{`), name);
-  }
+test("the business page no longer shows the conference invitation", () => {
+  assert.ok(!html.includes("business-conference"), "plus de pop-up");
+  assert.ok(!/conference\.(js|css)/.test(html), "plus de script ni de styles du pop-up");
+  assert.ok(!fs.existsSync(path.join(root, "public/business-assets/conference.js")));
+  assert.ok(!fs.existsSync(path.join(root, "public/business-assets/conference.css")));
 });
 
-test("the invitation is for the next conference, with no date, and registers on lekacademy.com/enrick", () => {
-  const dialog = html.slice(html.indexOf('<dialog id="business-conference"'), html.lastIndexOf("</dialog>"));
-  assert.ok(dialog.includes("PROCHAINE CONFÉRENCE"));
-  assert.ok(dialog.includes("Les inscriptions sont ouvertes"));
-  assert.match(dialog, /<a class="biz-conference-register" href="https:\/\/lekacademy\.com\/enrick">/);
-  // Aucune date ni heure affichée.
-  assert.ok(!/novembre|décembre|\b\d{1,2}h\b|data-start|data-expires/.test(dialog), "pas de date dans l'invitation");
-  // Le lien permanent de l'en-tête et le bouton du bas restent en place.
-  assert.equal((html.match(/href="https:\/\/lekacademy\.com\/enrick"/g) || []).length, 3);
+test("no link to the finished conference remains on the business page", () => {
+  assert.ok(!html.includes("lekacademy.com"), "plus de lien d'inscription");
+  assert.ok(!/conf[ée]rence/i.test(html), "plus de mention de la conférence");
+  assert.ok(!/biz-conference|biz-button-conference/.test(css), "plus de styles des liens de la conférence");
 });
 
-test("the invitation opens on arrival once per visit and never over another window", () => {
-  assert.match(script, /dialog\.dataset\.enabled !== 'true'/);
-  assert.match(script, /sessionStorage\.setItem\(seenKey, '1'\)/);
-  assert.match(script, /setTimeout\(openOnArrival, \d+\)/);
-  assert.match(script, /dialog\[open\], \[role="dialog"\]\[aria-modal="true"\]/);
-  // Navigateur sans <dialog> : rien ne s'ouvre et personne n'est redirigé.
-  assert.match(script, /typeof dialog\.showModal !== 'function'\) return;/);
-  assert.ok(!/location\.(assign|replace|href\s*=)/.test(script));
-});
-
-test("under « Je réserve ma place », a button joins Enrick's Telegram", () => {
-  const dialog = html.slice(html.indexOf('<dialog id="business-conference"'), html.lastIndexOf("</dialog>"));
-  assert.match(dialog, /<a class="biz-conference-telegram" href="https:\/\/t\.me\/\+mAcBYu895IxiMTdk" target="_blank" rel="noopener noreferrer"><span>Rejoindre mon Telegram<\/span>/);
-  // Même lien que le bouton « Rejoindre mon Telegram » de la page.
-  assert.match(html, /<a class="biz-button biz-button-telegram" href="https:\/\/t\.me\/\+mAcBYu895IxiMTdk"/);
-  const order = ["biz-conference-register", "biz-conference-telegram", "biz-conference-later"].map(name => dialog.indexOf(`class="${name}"`));
-  assert.ok(order.every(index => index > 0) && order[0] < order[1] && order[1] < order[2], "réserver, puis Telegram, puis continuer");
-  assert.match(css, /\.biz-conference-telegram\{/);
+test("the closing section keeps the accompaniment and Telegram buttons", () => {
+  const closing = html.slice(html.indexOf('<section class="biz-closing">'), html.indexOf("</section>", html.indexOf('<section class="biz-closing">')));
+  assert.match(closing, /data-lead-form><span class="biz-button-content"><span>Découvrir mon accompagnement<\/span>/);
+  assert.match(closing, /<a class="biz-button biz-button-telegram" href="https:\/\/t\.me\/\+mAcBYu895IxiMTdk"/);
 });
 
 test("the TikTok access guide stays as it was: no invitation before the site", () => {
@@ -56,4 +36,3 @@ test("the TikTok access guide stays as it was: no invitation before the site", (
   assert.ok(!access.includes("conference.js") && !access.includes("conference.css"));
   assert.ok(access.includes("Ouvrir dans le navigateur"));
 });
-
