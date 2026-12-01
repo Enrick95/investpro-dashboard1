@@ -17,12 +17,14 @@
   <link rel="stylesheet" href="/business-assets/lead-flow.css">
   <link rel="stylesheet" href="/business-assets/reference-layout.css">
   <link rel="stylesheet" href="/business-assets/business.css?v=20261130-1">
+  <link rel="stylesheet" href="/business-assets/telegram-invite.css?v=20261201-1">
   <script>
     if(/TikTok|musical_ly|Bytedance/i.test(navigator.userAgent)&&new URLSearchParams(location.search).get('navigation')!=='externe')location.replace('/business/acces');
   </script>
   <script defer src="/business-assets/lead-flow.js"></script>
   <script defer src="/business-assets/business.js?v=20261118-icons1"></script>
   <script defer src="/business-assets/reel.js"></script>
+  <script defer src="/business-assets/telegram-invite.js?v=20261201-1"></script>
 </head>
 <body>
 <a class="skip-link" href="#business-title">Aller au contenu principal</a><div class="progress" id="progress" aria-hidden="true"></div><div class="topline" aria-hidden="true"></div>
@@ -54,4 +56,29 @@
 <div class="biz-mobile-dock"><button class="biz-button biz-button-primary biz-button-academy" type="button" data-lead-form><span class="biz-button-content"><span>Découvrir mon accompagnement</span><span class="biz-action-icon" aria-hidden="true"><svg class="biz-ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M7 17 17 7M7 7h10v10"/></svg></span></span></button></div>
 </div>
 <dialog class="lightbox" id="testimonial-lightbox" aria-label="Image agrandie"><div class="lightbox-top"><span id="lightbox-count" aria-live="polite"></span><button type="button" data-lightbox-close aria-label="Fermer l’image"><svg class="biz-ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><img id="lightbox-image" alt=""><div class="lightbox-nav"><button type="button" data-lightbox-prev aria-label="Image précédente"><svg class="biz-ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 12H4m6-6-6 6 6 6"/></svg></button><button type="button" data-lightbox-next aria-label="Image suivante"><svg class="biz-ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></button></div></dialog>
+<dialog id="business-telegram" class="biz-telegram" aria-labelledby="telegram-title" aria-describedby="telegram-description" data-enabled="true">
+  <div class="biz-telegram-visual">
+    <picture><source media="(min-width: 760px) and (min-height: 560px)" srcset="/business-assets/telegram-canal-portrait.jpg" width="720" height="1058"><img class="biz-telegram-photo" src="/business-assets/telegram-canal-paysage.jpg" alt="Enrick devant ses écrans de trading" width="1100" height="595" decoding="async" fetchpriority="low"></picture>
+    <span class="biz-telegram-badge"><span aria-hidden="true"></span>CANAL TELEGRAM GRATUIT</span>
+    <div class="biz-telegram-channel">
+      <span class="biz-telegram-avatar"><img src="/business-assets/telegram-canal-avatar.jpg" alt="" width="144" height="144" decoding="async"><span aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m21 3-6.5 18-4-7.5L3 9.5 21 3Z"/><path d="m10.5 13.5 5-5"/></svg></span></span>
+      <span class="biz-telegram-channel-text"><strong>Enrick 95</strong><span>Près de 4 000 membres</span></span>
+    </div>
+  </div>
+  <button class="biz-telegram-close" type="button" data-telegram-close aria-label="Fermer et découvrir le site"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+  <div class="biz-telegram-content">
+    <h2 id="telegram-title" tabindex="-1" autofocus>Ne rate plus<br><em>mes analyses.</em></h2>
+    <p class="biz-telegram-lede" id="telegram-description">Je partage sur mon canal ma façon de travailler, pour t’aider à comprendre tes décisions.</p>
+    <ul class="biz-telegram-points">
+      <li><span aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="m5 12.5 4.2 4.2L19 7"/></svg></span>Mes analyses et mes zones en H4</li>
+      <li><span aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="m5 12.5 4.2 4.2L19 7"/></svg></span>Les retours de la communauté</li>
+      <li><span aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="m5 12.5 4.2 4.2L19 7"/></svg></span>Gratuit, tu rejoins en un clic</li>
+    </ul>
+    <div class="biz-telegram-actions">
+      <a class="biz-telegram-join" href="https://t.me/+mAcBYu895IxiMTdk" target="_blank" rel="noopener noreferrer" data-telegram-join><span>Rejoindre mon canal Telegram</span><span class="biz-telegram-join-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m21 3-6.5 18-4-7.5L3 9.5 21 3Z"/><path d="m10.5 13.5 5-5"/></svg></span></a>
+      <button class="biz-telegram-more" type="button" data-telegram-close><span>Découvre mon univers</span><span class="biz-telegram-more-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M12 4v16m-6-6 6 6 6-6"/></svg></span></button>
+    </div>
+    <p class="biz-telegram-risk">Le trading comporte un risque de perte en capital.</p>
+  </div>
+</dialog>
 </body></html>

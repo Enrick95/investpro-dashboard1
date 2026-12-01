@@ -1,0 +1,93 @@
+/* Invitation à rejoindre le canal Telegram, à l'arrivée sur la page business.
+   Couleurs du site (noir, crème, cuivre) ; le bleu Telegram est réservé à l'action principale. */
+.biz-telegram{--tg-ink:#0e100f;--tg-text:#f4f0e8;--tg-muted:#b3b2aa;--tg-faint:#8f8e87;--tg-copper:#dfbda1;--tg-blue:#1699d8;--tg-blue-deep:#0a73a8;--tg-blue-light:#8fdcff;box-sizing:border-box;position:fixed;width:calc(100% - 24px);max-width:440px;max-height:calc(100vh - 24px);max-height:calc(100dvh - 24px);margin:auto;padding:0;overflow:auto;overscroll-behavior:contain;border:1px solid #c995765c;border-radius:28px;background:var(--tg-ink);color:var(--tg-text);font-family:Biotif,Arial,sans-serif;line-height:1.4;box-shadow:0 32px 100px #000b,inset 0 1px 0 #ffffff1a;color-scheme:dark}
+.biz-telegram:not([open]){display:none}
+.biz-telegram[open]{animation:biz-telegram-in .5s cubic-bezier(.2,.8,.2,1) both}
+.biz-telegram::backdrop{background:#030505c9;backdrop-filter:blur(9px);-webkit-backdrop-filter:blur(9px)}
+.biz-telegram[open]::backdrop{animation:biz-telegram-fade .35s ease both}
+.biz-telegram-open{overflow:hidden}
+.biz-telegram *{box-sizing:border-box}
+.biz-telegram svg{flex:none;pointer-events:none}
+
+/* Photo : Enrick devant ses écrans, avec le canal comme dans Telegram */
+.biz-telegram-visual{position:relative;height:clamp(150px,26dvh,205px);overflow:hidden;background:#151b1d}
+.biz-telegram-photo{position:absolute;inset:0;width:100%;height:100%;max-width:none;object-fit:cover;object-position:50% 42%;filter:brightness(1.14) saturate(1.06)}
+.biz-telegram-visual:after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,#0008,transparent 34%,transparent 56%,var(--tg-ink) 100%);pointer-events:none}
+.biz-telegram-badge{position:absolute;z-index:1;top:16px;left:16px;display:flex;align-items:center;gap:8px;padding:8px 12px;border:1px solid #9ddff040;border-radius:999px;background:#0a1116c7;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);color:#d9f1fb;font-size:9.5px;font-weight:700;letter-spacing:.12em;line-height:1}
+.biz-telegram-badge>span{width:6px;height:6px;border-radius:50%;background:#43c0f5;box-shadow:0 0 10px #43c0f5aa}
+.biz-telegram-channel{position:absolute;z-index:1;left:22px;bottom:10px;display:flex;align-items:center;gap:11px}
+.biz-telegram-avatar{position:relative;width:48px;height:48px;flex:none;padding:2px;border-radius:50%;background:linear-gradient(140deg,var(--tg-blue-light),var(--tg-blue) 55%,#0a5f8c)}
+.biz-telegram-avatar img{display:block;width:100%;height:100%;border:2px solid var(--tg-ink);border-radius:50%;object-fit:cover}
+.biz-telegram-avatar>span{position:absolute;right:-3px;bottom:-3px;display:grid;place-items:center;width:21px;height:21px;border:2px solid var(--tg-ink);border-radius:50%;background:var(--tg-blue);color:#fff}
+.biz-telegram-avatar>span svg{width:11px;height:11px}
+.biz-telegram-channel-text{display:grid;gap:1px}
+.biz-telegram-channel-text strong{color:#fff;font-size:15px;font-weight:700;letter-spacing:-.01em}
+.biz-telegram-channel-text span{color:#cfe9f4;font-size:12px}
+.biz-telegram-close{position:absolute;z-index:3;top:12px;right:12px;display:grid;place-items:center;width:44px;height:44px;padding:0;border:1px solid #ffffff30;border-radius:50%;background:#111715b8;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);color:#fff;cursor:pointer}
+.biz-telegram-close svg{width:20px;height:20px}
+
+/* Texte et boutons */
+.biz-telegram-content{display:grid;gap:14px;padding:14px 24px 18px}
+.biz-telegram h2{margin:0;font-size:35px;font-weight:700;line-height:1.03;letter-spacing:-.045em;text-wrap:balance}
+.biz-telegram h2 em{color:var(--tg-copper);font-style:normal;font-weight:400}
+.biz-telegram h2:focus{outline:none}
+.biz-telegram-lede{margin:0;color:var(--tg-muted);font-size:14px;line-height:1.5}
+.biz-telegram-points{display:grid;gap:9px;margin:0;padding:0;list-style:none}
+.biz-telegram-points li{display:flex;align-items:center;gap:11px;color:#ebe7df;font-size:14px;line-height:1.35}
+.biz-telegram-points li>span{display:grid;place-items:center;width:22px;height:22px;flex:none;border:1px solid #8fdcff40;border-radius:50%;background:#1699d824;color:var(--tg-blue-light)}
+.biz-telegram-points svg{width:13px;height:13px}
+.biz-telegram-actions{display:grid;gap:10px;margin-top:4px}
+.biz-telegram-join{position:relative;isolation:isolate;overflow:hidden;display:flex;align-items:center;justify-content:center;gap:14px;min-height:58px;padding:10px 12px 10px 22px;border-radius:999px;background:var(--tg-blue-deep);color:#fff;font-size:16px;line-height:1.2;text-decoration:none;box-shadow:0 12px 32px #0a6f9f4d,0 0 28px #1699d833;transition:transform .2s,box-shadow .2s,filter .2s}
+.biz-telegram-join:before{content:"";position:absolute;z-index:-2;top:50%;left:50%;width:116%;aspect-ratio:1;border-radius:50%;background:conic-gradient(from 0deg,transparent 0deg 292deg,#bfeeff 316deg,#fff 330deg,var(--tg-blue-light) 343deg,transparent 356deg);transform:translate(-50%,-50%) rotate(0deg);animation:biz-telegram-orbit 4.6s linear infinite}
+.biz-telegram-join:after{content:"";position:absolute;z-index:-1;inset:2px;border-radius:inherit;background:linear-gradient(115deg,#0b78ae,var(--tg-blue) 52%,#0b86bf)}
+.biz-telegram-join-icon{display:grid;place-items:center;width:34px;height:34px;flex:none;border:1px solid #ffffff6b;border-radius:50%;background:linear-gradient(140deg,#ffffff38,#ffffff0d);box-shadow:inset 0 1px 1px #fff5}
+.biz-telegram-join-icon svg{width:17px;height:17px}
+.biz-telegram-join:hover{transform:translateY(-1.5px);filter:brightness(1.06);box-shadow:0 14px 36px #0a6f9f66,0 0 36px #1699d84d}
+.biz-telegram-join:active{transform:translateY(0) scale(.99)}
+.biz-telegram-more{display:flex;align-items:center;justify-content:center;gap:12px;min-height:52px;padding:8px 12px 8px 20px;border:1px solid #ffffff2b;border-radius:999px;background:linear-gradient(120deg,#ffffff0f,#ffffff04);color:#efe9df;font:15px/1.2 Biotif,Arial,sans-serif;cursor:pointer;transition:border-color .2s,background .2s}
+.biz-telegram-more-icon{display:grid;place-items:center;width:30px;height:30px;flex:none;border:1px solid #e7c9a56b;border-radius:50%;color:#e7c9a5}
+.biz-telegram-more-icon svg{width:15px;height:15px}
+.biz-telegram-more:hover{border-color:#e2c2a48c;background:linear-gradient(120deg,#e2c2a414,#ffffff05)}
+.biz-telegram-risk{margin:0;color:var(--tg-faint);font-size:11px;line-height:1.4;text-align:center}
+.biz-telegram a:focus-visible,.biz-telegram button:focus-visible{outline:2px solid #bfeeff;outline-offset:4px}
+.biz-telegram .biz-telegram-more:focus-visible{outline-color:#efd7bd}
+
+/* Ordinateur : la photo à gauche, le texte à droite */
+@media (min-width:760px) and (min-height:560px){
+  .biz-telegram{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.1fr);width:calc(100% - 64px);max-width:880px;max-height:calc(100vh - 48px);max-height:calc(100dvh - 48px);border-radius:32px}
+  .biz-telegram-visual{height:auto;min-height:540px}
+  .biz-telegram-photo{object-position:50% 40%}
+  .biz-telegram-visual:after{background:linear-gradient(180deg,#0007,transparent 30%,transparent 60%,#0e100fd9 100%)}
+  .biz-telegram-badge{top:22px;left:22px}
+  .biz-telegram-channel{left:26px;bottom:24px}
+  .biz-telegram-content{align-content:center;gap:16px;padding:58px 48px 34px}
+  .biz-telegram h2{font-size:48px}
+  .biz-telegram-lede{max-width:36ch;font-size:15px}
+  .biz-telegram-points li{font-size:15px}
+  .biz-telegram-actions{margin-top:8px}
+}
+/* Petits téléphones */
+@media (max-width:360px){
+  .biz-telegram{border-radius:24px}
+  .biz-telegram-content{gap:12px;padding:12px 16px 14px}
+  .biz-telegram h2{font-size:30px}
+  .biz-telegram-badge{top:12px;left:12px;font-size:8.5px}
+  .biz-telegram-channel{left:16px}
+  .biz-telegram-join{gap:8px;min-height:54px;padding:8px 8px 8px 14px;font-size:14.5px;letter-spacing:-.01em;text-align:center}
+  .biz-telegram-join-icon{width:28px;height:28px}
+  .biz-telegram-join-icon svg{width:15px;height:15px}
+}
+@media (max-width:759px) and (max-height:640px){
+  .biz-telegram-visual{height:132px}
+  .biz-telegram-lede{display:none}
+  .biz-telegram-content{gap:12px}
+  .biz-telegram h2{font-size:30px}
+}
+@media (prefers-reduced-motion:reduce){
+  .biz-telegram[open],.biz-telegram[open]::backdrop{animation:none}
+  .biz-telegram-join:before{animation:none;transform:translate(-50%,-50%) rotate(150deg)}
+  .biz-telegram-join,.biz-telegram-more{transition:none}
+}
+@keyframes biz-telegram-in{from{opacity:0;transform:translateY(16px) scale(.985)}}
+@keyframes biz-telegram-fade{from{opacity:0}}
+@keyframes biz-telegram-orbit{to{transform:translate(-50%,-50%) rotate(360deg)}}
