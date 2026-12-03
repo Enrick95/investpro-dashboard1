@@ -1,0 +1,65 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+
+// lekacademy.com/enrick (lien en bio TikTok) : le chargeur d'investprotrading.fr ajoute, à côté de la page de la
+// conférence, une fenêtre d'arrivée « Rejoindre mon canal Telegram » avec « Je m'inscris à la conférence » juste en
+// dessous, puis un bouton Telegram qui reste en bas de l'écran. La page de la conférence elle-même ne change pas.
+const loader = readFileSync(new URL('../public/conference-assets/lek-enrick-apercu.js', import.meta.url), 'utf8');
+const invitation = loader.slice(loader.indexOf('function invitationTelegram()'));
+
+test("la conférence se lance d'abord : une erreur de l'invitation ne peut pas l'empêcher de s'afficher", () => {
+  const lancementPage = loader.indexOf('import(pageOrigine)');
+  const lancementInvitation = loader.indexOf('try { invitationTelegram(); } catch (_)');
+  assert.ok(lancementPage > 0 && lancementInvitation > lancementPage, "l'invitation est installée après le lancement de la page");
+  assert.match(invitation, /try \{ installer\(\); \} catch \(_\)/, 'aussi protégée quand elle s’installe plus tard');
+  // Toutes ses valeurs sont dans la fonction : appelée avant la fin du fichier, elle ne dépend d'aucune constante déclarée après.
+  assert.match(invitation, /^function invitationTelegram\(\) \{\n  const invitationActive = true;\n  const canal = 'https:\/\/t\.me\/\+mAcBYu895IxiMTdk';/);
+});
+
+test("uniquement sur la page de la conférence, jamais sur un lien personnel d'inscription ni sur la confidentialité", () => {
+  assert.match(invitation, /const surConference = \(\) => \/\^\\\/enrick\\\/\?\$\/\.test\(location\.pathname\);/);
+  const surConference = /^\/enrick\/?$/;
+  for (const chemin of ['/enrick', '/enrick/']) assert.ok(surConference.test(chemin), chemin);
+  for (const chemin of ['/enrick/confidentialite', '/enrick/admin', '/']) assert.ok(!surConference.test(chemin), chemin);
+  assert.match(invitation, /new URLSearchParams\(location\.search\)\.has\('inscription'\)/, 'la page a sa propre fenêtre pour les inscrits');
+  assert.match(invitation, /document\.querySelector\('\.conference \.conf-hero'\)/, 'attend que la conférence soit à l’écran');
+  assert.match(invitation, /document\.querySelector\('dialog\[open\]'\)/, 'jamais par-dessus la fenêtre d’inscription');
+});
+
+test("la fenêtre : Telegram d'abord, puis « Je m'inscris à la conférence » qui mène au formulaire", () => {
+  assert.match(invitation, /<a class="lek-tg-rejoindre" href="\$\{canal\}" target="_blank" rel="noopener noreferrer" data-lek-tg-rejoindre>/);
+  assert.ok(invitation.includes('Rejoindre mon canal Telegram'));
+  assert.match(invitation, /<a class="lek-tg-conference" href="#inscription" data-lek-tg-conference><span>Je m’inscris à la conférence<\/span>/);
+  assert.ok(invitation.indexOf('class="lek-tg-rejoindre"') < invitation.indexOf('class="lek-tg-conference"'));
+  assert.match(invitation, /document\.getElementById\('inscription'\)/);
+  assert.match(invitation, /formulaire\.scrollIntoView\(/);
+  assert.ok(invitation.includes('Ne rate plus<br><em>mes analyses.</em>'));
+  assert.ok(invitation.includes('Le trading comporte un risque de perte en capital.'));
+});
+
+test('une fois par visite, et plus pendant 30 jours après un clic sur « Rejoindre »', () => {
+  assert.match(invitation, /const vueKey = 'enrick-conference-invitation-telegram';/);
+  assert.match(invitation, /ecrire\('sessionStorage', vueKey, '1'\)/);
+  assert.match(invitation, /const rejointMemoire = 30 \* 24 \* 60 \* 60 \* 1000;/);
+  assert.match(invitation, /ecrire\('localStorage', rejointKey, String\(Date\.now\(\)\)\)/);
+  assert.match(invitation, /setTimeout\(ouvrir, 900\)/);
+  assert.ok(!/location\.(assign|replace|href\s*=)/.test(invitation), 'personne n’est redirigé');
+});
+
+test('le bouton Telegram reste en bas de l’écran, sauf quand il gênerait', () => {
+  assert.match(invitation, /flottant\.className = 'lek-tg-flottant';/);
+  assert.match(invitation, /flottant\.href = canal;/);
+  assert.match(invitation, /pret && surConference\(\) && !\(fenetre && fenetre\.open\) && !formulaireVisible && !saisie && !videoEnLecture/);
+  assert.match(invitation, /new IntersectionObserver\(/, 'caché quand le formulaire est à l’écran');
+  assert.match(invitation, /document\.addEventListener\('play', event => \{ if \(event\.target instanceof HTMLVideoElement\)/, 'caché pendant la vidéo');
+  assert.match(invitation, /env\(safe-area-inset-bottom,0px\)/, 'au-dessus de la barre de l’iPhone');
+});
+
+test('les photos viennent d’investprotrading.fr et existent', () => {
+  for (const photo of ['telegram-canal-paysage.jpg', 'telegram-canal-portrait.jpg', 'telegram-canal-avatar.jpg']) {
+    assert.ok(invitation.includes(photo), photo);
+    assert.ok(existsSync(new URL(`../public/business-assets/${photo}`, import.meta.url)), photo);
+  }
+  assert.match(invitation, /const images = 'https:\/\/investprotrading\.fr\/business-assets\/';/);
+});
