@@ -97,13 +97,15 @@ import(pageOrigine).catch(() => attendre(1000).then(() => import(pageOrigine + '
 try { invitationTelegram(); } catch (_) { /* La page de la conférence reste telle quelle. */ }
 
 // Invitation Telegram : les gens arrivent sur la conférence depuis le lien en bio TikTok ; sans elle, ils ne trouvaient
-// plus le canal Telegram. À l'arrivée, une fenêtre (une fois par visite) : « Rejoindre mon canal Telegram », puis juste
-// en dessous « Je m'inscris à la conférence », qui mène au formulaire. Ensuite, un bouton Telegram reste en bas de
+// plus le canal Telegram. À l'arrivée, une fenêtre (une fois par visite) : « Rejoindre mon canal Telegram », puis
+// « Me contacter sur WhatsApp » (son numéro de Bali, avec un message qui dit que la personne vient de la conférence),
+// puis « Je m'inscris à la conférence », qui mène au formulaire. Ensuite, un bouton Telegram reste en bas de
 // l'écran (caché quand le formulaire, une vidéo en lecture ou le clavier sont à l'écran). Tout est ajouté à côté de la
 // page, jamais dedans : la conférence elle-même ne change pas. Pour tout retirer : invitationActive = false.
 function invitationTelegram() {
   const invitationActive = true;
   const canal = 'https://t.me/+mAcBYu895IxiMTdk';
+  const whatsapp = 'https://wa.me/6285128115218?text=' + encodeURIComponent('Salut Enrick ! Je viens de ta page de conférence, je voudrais des infos sur ton groupe privé 🙌');
   const images = 'https://investprotrading.fr/business-assets/';
   const vueKey = 'enrick-conference-invitation-telegram';
   const rejointKey = 'enrick-telegram-rejoint';
@@ -114,6 +116,7 @@ function invitationTelegram() {
   const avion = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="m21 3-6.5 18-4-7.5L3 9.5 21 3Z"/><path d="m10.5 13.5 5-5"/></svg>';
   const coche = '<span aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="m5 12.5 4.2 4.2L19 7"/></svg></span>';
   const calendrier = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false"><rect x="3.5" y="5" width="17" height="15.5" rx="3"/><path d="M8 3v4M16 3v4M3.5 10h17M8.5 14.5l2.2 2.2 4.8-4.7"/></svg>';
+  const bulle = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M20.5 11.6a8.4 8.4 0 0 1-12.4 7.4L3.5 20.5l1.6-4.4a8.4 8.4 0 1 1 15.4-4.5Z"/><path d="M9.2 8.6c.2-.4.6-.5.9-.4l.8.2c.2.1.4.3.4.5l.2 1.3c0 .2 0 .4-.2.6l-.5.5c.6 1.2 1.5 2.1 2.7 2.7l.5-.5c.2-.2.4-.2.6-.2l1.3.2c.2 0 .4.2.5.4l.2.8c.1.3 0 .7-.4.9-.7.4-1.6.5-2.4.2-2-.7-3.6-2.3-4.3-4.3-.3-.8-.2-1.7.2-2.4Z"/></svg>';
   const croix = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" focusable="false"><path d="m6 6 12 12M18 6 6 18"/></svg>';
 
   const styles = `
@@ -128,8 +131,6 @@ html.lek-tg-ouverte{overflow:hidden}
 .lek-tg-visuel{position:relative;height:clamp(150px,26dvh,205px);overflow:hidden;background:#0c1524}
 .lek-tg-photo{position:absolute;inset:0;display:block;width:100%;height:100%;max-width:none;object-fit:cover;object-position:50% 42%;filter:brightness(1.12) saturate(1.05)}
 .lek-tg-visuel:after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,#0009,transparent 34%,transparent 56%,#0d192b 100%);pointer-events:none}
-.lek-tg-badge{position:absolute;z-index:1;top:16px;left:16px;display:flex;align-items:center;gap:9px;padding:8px 12px;border:1px solid #69a8ff55;border-radius:999px;background:#0c1524d1;-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);color:#cfe0ff;font-size:9.5px;font-weight:700;letter-spacing:.13em;line-height:1}
-.lek-tg-badge i{width:7px;height:7px;border-radius:50%;background:#06f;box-shadow:0 0 12px #06f}
 .lek-tg-canal{position:absolute;z-index:1;left:22px;bottom:10px;display:flex;align-items:center;gap:11px}
 .lek-tg-avatar{position:relative;width:48px;height:48px;flex:none;padding:2px;border-radius:50%;background:linear-gradient(140deg,#9adcff,var(--tg-telegram) 55%,#0b5f99)}
 .lek-tg-avatar img{display:block;width:100%;height:100%;border:2px solid #0d192b;border-radius:50%;object-fit:cover}
@@ -150,7 +151,7 @@ html.lek-tg-ouverte{overflow:hidden}
 .lek-tg-points li>span{display:grid;place-items:center;width:22px;height:22px;flex:none;border:1px solid #6fb8ff4d;border-radius:50%;background:#2aabee24;color:#9adcff}
 .lek-tg-points svg{width:13px;height:13px}
 .lek-tg-actions{display:grid;gap:10px;margin-top:4px}
-.lek-tg-rejoindre,.lek-tg-conference{display:flex;align-items:center;justify-content:center;gap:14px;text-decoration:none;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.lek-tg-rejoindre,.lek-tg-conference,.lek-tg-whatsapp{display:flex;align-items:center;justify-content:center;gap:14px;text-decoration:none;cursor:pointer;-webkit-tap-highlight-color:transparent}
 .lek-tg-rejoindre{position:relative;isolation:isolate;overflow:hidden;min-height:58px;padding:10px 12px 10px 22px;border:1px solid #7fd0ff;border-radius:12px;background:linear-gradient(135deg,#35b4f2,var(--tg-telegram-fonce));color:#fff;font-size:16px;font-weight:700;letter-spacing:-.01em;box-shadow:0 12px 32px #1688cf4d,0 0 28px #2aabee38,inset 0 1px #ffffff40;transition:transform .2s,box-shadow .2s,filter .2s}
 .lek-tg-reflet{position:absolute;z-index:-1;inset:-150%;pointer-events:none;background:conic-gradient(transparent 82%,#ffffffa8,transparent);animation:lek-tg-reflet 4.6s linear infinite;-webkit-mask-image:linear-gradient(#000,transparent 36%,transparent 64%,#000);mask-image:linear-gradient(#000,transparent 36%,transparent 64%,#000)}
 .lek-tg-rejoindre-icone{display:grid;place-items:center;width:34px;height:34px;flex:none;border:1px solid #ffffff73;border-radius:50%;background:linear-gradient(140deg,#ffffff40,#ffffff0f)}
@@ -161,6 +162,10 @@ html.lek-tg-ouverte{overflow:hidden}
 .lek-tg-conference-icone{display:grid;place-items:center;width:30px;height:30px;flex:none;border:1px solid #8ab8ff66;border-radius:9px;background:linear-gradient(140deg,#c5dfff24,#ffffff05);color:#aed0ff}
 .lek-tg-conference-icone svg{width:17px;height:17px}
 .lek-tg-conference:hover{border-color:#9cc5ff;background:#0066ff40}
+.lek-tg-whatsapp{min-height:52px;padding:8px 12px 8px 20px;border:1px solid #57d68d4d;border-radius:12px;background:#25d36617;color:#e8f1ff;font-size:15px;font-weight:600;transition:border-color .2s,background .2s}
+.lek-tg-whatsapp-icone{display:grid;place-items:center;width:30px;height:30px;flex:none;border:1px solid #5fe39a66;border-radius:9px;background:linear-gradient(140deg,#25d36638,#ffffff05);color:#7ff0ad}
+.lek-tg-whatsapp-icone svg{width:18px;height:18px}
+.lek-tg-whatsapp:hover{border-color:#7ff0ad;background:#25d3662b}
 .lek-tg-risque{margin:0;color:var(--tg-discret);font-size:11px;line-height:1.4;text-align:center}
 .lek-tg a:focus-visible,.lek-tg button:focus-visible,.lek-tg-flottant:focus-visible{outline:2px solid #9adcff;outline-offset:4px}
 .lek-tg-flottant{position:fixed;z-index:50;right:max(16px,env(safe-area-inset-right,0px));bottom:calc(16px + env(safe-area-inset-bottom,0px));display:flex;align-items:center;gap:10px;min-height:50px;padding:6px 18px 6px 7px;border:1px solid #7fd0ff;border-radius:999px;background:linear-gradient(135deg,#35b4f2,#1688cf);color:#fff;font:700 14px/1.2 Inter,Arial,sans-serif;letter-spacing:-.01em;text-decoration:none;box-shadow:0 12px 30px #000a,0 0 24px #2aabee59,inset 0 1px #ffffff40;opacity:0;visibility:hidden;transform:translateY(14px);transition:opacity .3s,transform .3s,visibility 0s .3s;-webkit-tap-highlight-color:transparent}
@@ -172,7 +177,6 @@ html.lek-tg-ouverte{overflow:hidden}
   .lek-tg{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.1fr);width:calc(100% - 64px);max-width:880px;max-height:calc(100vh - 48px);max-height:calc(100dvh - 48px);border-radius:28px}
   .lek-tg-visuel{height:auto;min-height:540px}
   .lek-tg-visuel:after{background:linear-gradient(180deg,#0008,transparent 30%,transparent 60%,#0d192be0 100%)}
-  .lek-tg-badge{top:22px;left:22px}
   .lek-tg-canal{left:26px;bottom:24px}
   .lek-tg-contenu{align-content:center;gap:16px;padding:58px 48px 34px}
   .lek-tg h2{font-size:46px}
@@ -184,7 +188,7 @@ html.lek-tg-ouverte{overflow:hidden}
 @media (max-width:400px){
   .lek-tg-rejoindre{gap:10px;padding-left:18px;font-size:15px}
   .lek-tg-rejoindre-icone{width:30px;height:30px}
-  .lek-tg-conference{gap:12px;padding-left:16px;font-size:14.5px}
+  .lek-tg-conference,.lek-tg-whatsapp{gap:12px;padding-left:16px;font-size:14.5px}
 }
 @media (max-width:380px){
   .lek-tg-long{display:none}
@@ -194,24 +198,32 @@ html.lek-tg-ouverte{overflow:hidden}
   .lek-tg{border-radius:20px}
   .lek-tg-contenu{gap:12px;padding:12px 16px 14px}
   .lek-tg h2{font-size:29px}
-  .lek-tg-badge{top:12px;left:12px;font-size:8.5px}
   .lek-tg-canal{left:16px}
   .lek-tg-rejoindre{gap:8px;min-height:54px;padding:8px 8px 8px 14px;font-size:14.5px}
   .lek-tg-rejoindre-icone{width:28px;height:28px}
   .lek-tg-libelle-long{display:none}
   .lek-tg-libelle-court{display:inline}
-  .lek-tg-conference{padding:8px 14px;font-size:14px}
-  .lek-tg-conference-icone{display:none}
+  .lek-tg-conference,.lek-tg-whatsapp{padding:8px 14px;font-size:14px}
+  .lek-tg-conference-icone,.lek-tg-whatsapp-icone{display:none}
 }
-@media (max-width:759px) and (max-height:640px){
-  .lek-tg-visuel{height:132px}
+@media (max-width:759px) and (max-height:719px){
+  .lek-tg-visuel{height:140px}
   .lek-tg-texte{display:none}
   .lek-tg-contenu{gap:12px}
-  .lek-tg h2{font-size:29px}
+  .lek-tg h2{font-size:30px}
+}
+@media (max-width:759px) and (max-height:600px){
+  .lek-tg-visuel{height:116px}
+  .lek-tg-contenu{gap:10px;padding-top:10px;padding-bottom:12px}
+  .lek-tg h2{font-size:27px}
+  .lek-tg-points{gap:6px}
+  .lek-tg-actions{gap:8px;margin-top:2px}
+  .lek-tg-rejoindre{min-height:50px}
+  .lek-tg-conference,.lek-tg-whatsapp{min-height:46px}
 }
 @media (prefers-reduced-motion:reduce){
   .lek-tg[open],.lek-tg[open]::backdrop,.lek-tg-reflet{animation:none}
-  .lek-tg-rejoindre,.lek-tg-conference,.lek-tg-flottant,.lek-tg-flottant.est-visible{transition:none}
+  .lek-tg-rejoindre,.lek-tg-conference,.lek-tg-whatsapp,.lek-tg-flottant,.lek-tg-flottant.est-visible{transition:none}
 }
 @keyframes lek-tg-arrivee{from{opacity:0;transform:translateY(16px) scale(.985)}}
 @keyframes lek-tg-fondu{from{opacity:0}}
@@ -221,7 +233,6 @@ html.lek-tg-ouverte{overflow:hidden}
   const fenetreHtml = `
   <div class="lek-tg-visuel">
     <picture><source media="(min-width: 760px) and (min-height: 560px)" srcset="${images}telegram-canal-portrait.jpg" width="720" height="1058"><img class="lek-tg-photo" src="${images}telegram-canal-paysage.jpg" alt="Enrick devant ses écrans de trading" width="1100" height="594" decoding="async"></picture>
-    <span class="lek-tg-badge"><i aria-hidden="true"></i>CANAL TELEGRAM GRATUIT</span>
     <div class="lek-tg-canal">
       <span class="lek-tg-avatar"><img src="${images}telegram-canal-avatar.jpg" alt="" width="144" height="144" decoding="async"><span aria-hidden="true">${avion}</span></span>
       <span class="lek-tg-canal-texte"><strong>Enrick 95</strong><span>Près de 4 000 membres</span></span>
@@ -238,6 +249,7 @@ html.lek-tg-ouverte{overflow:hidden}
     </ul>
     <div class="lek-tg-actions">
       <a class="lek-tg-rejoindre" href="${canal}" target="_blank" rel="noopener noreferrer" data-lek-tg-rejoindre><span class="lek-tg-reflet" aria-hidden="true"></span><span class="lek-tg-libelle-long">Rejoindre mon canal Telegram</span><span class="lek-tg-libelle-court">Rejoindre mon Telegram</span><span class="lek-tg-rejoindre-icone" aria-hidden="true">${avion}</span></a>
+      <a class="lek-tg-whatsapp" href="${whatsapp}" target="_blank" rel="noopener noreferrer" data-lek-tg-whatsapp><span>Me contacter sur WhatsApp</span><span class="lek-tg-whatsapp-icone" aria-hidden="true">${bulle}</span></a>
       <a class="lek-tg-conference" href="#inscription" data-lek-tg-conference><span>Je m’inscris à la conférence</span><span class="lek-tg-conference-icone" aria-hidden="true">${calendrier}</span></a>
     </div>
     <p class="lek-tg-risque">Le trading comporte un risque de perte en capital.</p>
@@ -324,6 +336,8 @@ html.lek-tg-ouverte{overflow:hidden}
       // Telegram s'ouvre à côté (application ou nouvel onglet) : au retour, la conférence est dégagée.
       setTimeout(fermer, 400);
     });
+    // WhatsApp s'ouvre à côté : au retour, la conférence est dégagée.
+    fenetre.querySelector('[data-lek-tg-whatsapp]').addEventListener('click', () => setTimeout(fermer, 400));
     fenetre.querySelector('[data-lek-tg-conference]').addEventListener('click', event => {
       event.preventDefault();
       fermer();

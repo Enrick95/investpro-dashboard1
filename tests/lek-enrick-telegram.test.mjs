@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 
 // lekacademy.com/enrick (lien en bio TikTok) : le chargeur d'investprotrading.fr ajoute, à côté de la page de la
-// conférence, une fenêtre d'arrivée « Rejoindre mon canal Telegram » avec « Je m'inscris à la conférence » juste en
-// dessous, puis un bouton Telegram qui reste en bas de l'écran. La page de la conférence elle-même ne change pas.
+// conférence, une fenêtre d'arrivée : « Rejoindre mon canal Telegram », puis « Me contacter sur WhatsApp », puis
+// « Je m'inscris à la conférence » ; ensuite un bouton Telegram reste en bas de l'écran. La page elle-même ne change pas.
 const loader = readFileSync(new URL('../public/conference-assets/lek-enrick-apercu.js', import.meta.url), 'utf8');
 const invitation = loader.slice(loader.indexOf('function invitationTelegram()'));
 
@@ -27,11 +27,14 @@ test("uniquement sur la page de la conférence, jamais sur un lien personnel d'i
   assert.match(invitation, /document\.querySelector\('dialog\[open\]'\)/, 'jamais par-dessus la fenêtre d’inscription');
 });
 
-test("la fenêtre : Telegram d'abord, puis « Je m'inscris à la conférence » qui mène au formulaire", () => {
+test("la fenêtre : Telegram d'abord, puis WhatsApp, puis « Je m'inscris à la conférence » qui mène au formulaire", () => {
   assert.match(invitation, /<a class="lek-tg-rejoindre" href="\$\{canal\}" target="_blank" rel="noopener noreferrer" data-lek-tg-rejoindre>/);
   assert.ok(invitation.includes('Rejoindre mon canal Telegram'));
   assert.match(invitation, /<a class="lek-tg-conference" href="#inscription" data-lek-tg-conference><span>Je m’inscris à la conférence<\/span>/);
-  assert.ok(invitation.indexOf('class="lek-tg-rejoindre"') < invitation.indexOf('class="lek-tg-conference"'));
+  assert.match(invitation, /<a class="lek-tg-whatsapp" href="\$\{whatsapp\}" target="_blank" rel="noopener noreferrer" data-lek-tg-whatsapp><span>Me contacter sur WhatsApp<\/span>/);
+  const ordre = ['class="lek-tg-rejoindre"', 'class="lek-tg-whatsapp"', 'class="lek-tg-conference"'].map(bouton => invitation.indexOf(bouton));
+  assert.ok(ordre[0] > 0 && ordre[0] < ordre[1] && ordre[1] < ordre[2], 'Telegram, WhatsApp, puis la conférence');
+  assert.ok(!invitation.includes('CANAL TELEGRAM GRATUIT'), 'plus de pastille en haut de la photo');
   assert.match(invitation, /document\.getElementById\('inscription'\)/);
   assert.match(invitation, /formulaire\.scrollIntoView\(/);
   assert.ok(invitation.includes('Ne rate plus<br><em>mes analyses.</em>'));
@@ -62,4 +65,12 @@ test('les photos viennent d’investprotrading.fr et existent', () => {
     assert.ok(existsSync(new URL(`../public/business-assets/${photo}`, import.meta.url)), photo);
   }
   assert.match(invitation, /const images = 'https:\/\/investprotrading\.fr\/business-assets\/';/);
+});
+
+test('WhatsApp : le numéro d’Enrick, avec un message déjà écrit qui dit d’où vient la personne', () => {
+  const ligne = invitation.match(/const whatsapp = 'https:\/\/wa\.me\/(\d+)\?text=' \+ encodeURIComponent\('([^']+)'\);/);
+  assert.ok(ligne, 'lien WhatsApp avec message');
+  assert.equal(ligne[1], '6285128115218', 'son numéro de Bali, +62 851 2811 5218');
+  assert.equal(ligne[2], 'Salut Enrick ! Je viens de ta page de conférence, je voudrais des infos sur ton groupe privé 🙌');
+  assert.match(invitation, /querySelector\('\[data-lek-tg-whatsapp\]'\)\.addEventListener\('click', \(\) => setTimeout\(fermer, 400\)\)/, 'la fenêtre se ferme derrière');
 });
