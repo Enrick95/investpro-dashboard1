@@ -280,7 +280,8 @@ def test_each_category_gets_a_message_that_pushes_to_join_through_whatsapp():
     assert warm.startswith("Salut Sarah, désolé pour le retour tardif !") and "rejoindre le VIP" in warm
     hot = cli.build_draft(draft_row("Karim", status="infos_broker_demandees"), now=now)
     assert hot.startswith("Salut Karim ! 👋") and "lien du broker" in hot and "👉 Clique ici pour m’écrire sur WhatsApp." in hot
-    assert "nouvelle infrastructure : les signaux, le copy, le journal de trading et plein d’autres choses" in hot
+    assert "une toute nouvelle infrastructure, avec les signaux, le copy (relié à mon propre compte), le journal de trading et plein d’autres choses." in hot
+    assert "le copy (relié à mon propre compte)" in cold
     assert "c’est le bon moment. On s’en occupe ensemble :" in hot and "je t’ai ouvert un WhatsApp" not in hot
     abo = cli.build_draft(draft_row("Lina", status="a_verifier") | {"join_hint": "abonnement"}, now=now)
     assert abo.startswith("Salut Lina, ça fait un moment !")
@@ -316,6 +317,22 @@ def test_each_category_gets_a_message_that_pushes_to_join_through_whatsapp():
     assert cli.first_name_from("Lamine K") == "Lamine"
     assert cli.first_name_from("Sarah_fx") == "Sarah" and cli.first_name_from("karim.95") == "Karim" and cli.first_name_from("__Inès__") == "Inès"
     assert cli.DAILY_SEND_LIMIT == 100
+
+
+def test_the_new_year_line_follows_the_sending_date():
+    """« On arrive bientôt en 2027 » en décembre, « 2027 commence » en janvier, puis plus d’année : jamais une date périmée."""
+    for when, hot_line, cold_line in (
+        (datetime(2026, 12, 9, tzinfo=timezone.utc), "je reviens vers toi. On arrive bientôt en 2027, et il y a de bonnes choses qui arrivent : une toute nouvelle infrastructure",
+         "On arrive bientôt en 2027, et il y a de bonnes choses qui arrivent sur le VIP : une toute nouvelle infrastructure"),
+        (datetime(2027, 1, 15, tzinfo=timezone.utc), "2027 commence, et il y a de bonnes choses qui arrivent :", "2027 commence, et il y a de bonnes choses qui arrivent sur le VIP :"),
+        (datetime(2027, 3, 2, tzinfo=timezone.utc), "je reviens vers toi. Il y a de bonnes choses qui arrivent :", "Il y a de bonnes choses qui arrivent sur le VIP :"),
+    ):
+        hot = cli.build_draft(draft_row("Karim", status="infos_broker_demandees", days=60) | {"last_message_at": (when - timedelta(days=60)).isoformat()}, now=when)
+        cold = cli.build_draft(draft_row("Thomas") | {"last_message_at": (when - timedelta(days=120)).isoformat()}, now=when)
+        assert hot_line in hot and cold_line in cold, when
+        assert "le copy (relié à mon propre compte)" in hot and "le copy (relié à mon propre compte)" in cold
+        if when.month not in (12, 1):
+            assert "2027" not in hot and "2027" not in cold
 
 
 def test_people_known_on_the_site_are_not_followed_up_by_mistake(env):

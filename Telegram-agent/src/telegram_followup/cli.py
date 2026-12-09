@@ -1292,7 +1292,15 @@ def build_draft(row: sqlite3.Row, name: str | None = None, now: datetime | None 
     call_line = "Si besoin, on peut aussi se faire un petit appel pour en parler."
     telegram_line = "Si tu n’as pas WhatsApp, réponds-moi directement ici."
     contact = "👉 Clique ici pour m’écrire sur WhatsApp.\n" + telegram_line
-    infra = "toute une nouvelle infrastructure : les signaux, le copy, le journal de trading et plein d’autres choses"
+    # Ce qui arrive sur le VIP. Le passage à la nouvelle année suit la date d’envoi : « On arrive bientôt en 2027 » en décembre,
+    # « 2027 commence » en janvier, puis plus d’année du tout.
+    if now.month == 12:
+        coming = f"On arrive bientôt en {now.year + 1}, et il y a de bonnes choses qui arrivent"
+    elif now.month == 1:
+        coming = f"{now.year} commence, et il y a de bonnes choses qui arrivent"
+    else:
+        coming = "Il y a de bonnes choses qui arrivent"
+    copy = "le copy (relié à mon propre compte)"
     if category == "abonne":
         hello = f"Salut {first}, ça fait un moment ! 👋" if first else "Salut, ça fait un moment ! 👋"
         brokers = "tu ouvres ton compte chez un de mes brokers partenaires avec mon lien, tu fais ton dépôt, et le VIP est gratuit. " + bonus_line
@@ -1308,7 +1316,8 @@ def build_draft(row: sqlite3.Row, name: str | None = None, now: datetime | None 
     elif category == "chaud":
         parts = [
             f"Salut {first} ! 👋" if first else "Salut ! 👋",
-            f"Tu m’avais demandé des infos pour rejoindre le VIP, je reviens vers toi. Entre-temps, j’ai mis en place {infra}.",
+            f"Tu m’avais demandé des infos pour rejoindre le VIP, je reviens vers toi. {coming} : une toute nouvelle infrastructure, "
+            f"avec les signaux, {copy}, le journal de trading et plein d’autres choses.",
             "Si tu veux toujours le rejoindre, c’est le bon moment. On s’en occupe ensemble : "
             "je t’envoie le lien du broker, je te guide pour le dépôt et j’active ton accès.",
             contact,
@@ -1330,8 +1339,8 @@ def build_draft(row: sqlite3.Row, name: str | None = None, now: datetime | None 
         # Les froids : un message court, sans détails sur les brokers ni l’offre. D’abord WhatsApp, puis un appel s’ils le veulent.
         parts = [
             f"Salut {first}, j’espère que tu vas bien !" if first else "Salut, j’espère que tu vas bien !",
-            "On avait échangé il y a quelque temps sur le trading. Depuis, j’ai mis en place toute une nouvelle infrastructure pour le VIP : "
-            "les signaux et mes analyses, le journal de trading, le copy et plein d’autres choses.",
+            f"On avait échangé il y a quelque temps sur le trading. {coming} sur le VIP : une toute nouvelle infrastructure, "
+            f"avec les signaux et mes analyses, {copy}, le journal de trading et plein d’autres choses.",
             "Si ça t’intéresse 👉 Clique ici pour m’écrire sur WhatsApp.\n" + telegram_line,
             "Ensuite, si tu veux, on se fait un petit appel pour que je t’explique tout ce que j’ai à disposition et ce que je peux t’apporter.",
             "Et si ce n’est plus d’actualité, dis-le-moi simplement, je ne te relancerai plus.",
