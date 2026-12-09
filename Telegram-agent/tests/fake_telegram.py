@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 from telethon import errors
 from telethon.tl.functions.channels import GetParticipantRequest
+from telethon.tl.functions.messages import DeleteScheduledMessagesRequest
 from telethon.tl.types import Channel, Chat, ChatPhotoEmpty, User
 
 NOW = datetime.now(timezone.utc)
@@ -47,6 +48,11 @@ class FakeClient:
         self.usernames = {}        # username -> peer id
         self.send_error = None
         self.sent = []
+        self.sent_options = []     # options de chaque envoi (aperçu de lien, programmation)
+        self.private_status = set()  # ids qui cachent leur « vu pour la dernière fois »
+        self.scheduled = {}        # peer id -> identifiants des relances programmées en attente
+        self.deleted_scheduled = []
+        self._next_scheduled_id = 500
         self.participant_calls = 0
         self.calls_by_channel = {}
         self.connected = False
@@ -75,7 +81,11 @@ class FakeClient:
         for entity, messages in self.dialogs:
             yield Dialog(entity, messages[0] if messages else None)
 
-    async def iter_messages(self, entity, limit=8):
+    async def iter_messages(self, entity, limit=8, scheduled=False):
+        if scheduled:
+            for message_id in list(self.scheduled.get(_peer(entity), [])):
+                yield type("Scheduled", (), {"id": message_id})()
+            return
         for candidate, messages in self.dialogs:
             if candidate.id == entity.id:
                 for message in messages[:limit]:
@@ -88,6 +98,11 @@ class FakeClient:
             yield user(pid, "x")
 
     async def __call__(self, request):
+        if isinstance(request, DeleteScheduledMessagesRequest):
+            peer = _peer(request.peer)
+            self.deleted_scheduled.append((peer, list(request.id)))
+            self.scheduled[peer] = [i for i in self.scheduled.get(peer, []) if i not in request.id]
+            return object()
         if isinstance(request, GetParticipantRequest):
             self.participant_calls += 1
             self.calls_by_channel[request.channel.id] = self.calls_by_channel.get(request.channel.id, 0) + 1
@@ -107,7 +122,23 @@ class FakeClient:
             return ("input", peer)
         raise ValueError("Could not find the input entity")
 
-    async def send_message(self, entity, text):
+    async def send_message(self, entity, text, **options):
         if self.send_error is not None:
             raise self.send_error
+        peer = _peer(entity)
+        if options.get("schedule") is not None and peer in self.private_status:
+            raise errors.ScheduleStatusPrivateError(request=None)
         self.sent.append((entity, text))
+        self.sent_options.append(options)
+        if options.get("schedule") is not None:
+            self._next_scheduled_id += 1
+            self.scheduled.setdefault(peer, []).append(self._next_scheduled_id)
+            return type("Sent", (), {"id": self._next_scheduled_id})()
+        return type("Sent", (), {"id": None})()
+
+
+def _peer(entity):
+    """Identifiant d’une conversation, qu’elle vienne de get_input_entity (tuple) ou d’un vrai type Telethon."""
+    if isinstance(entity, tuple):
+        return entity[1]
+    return getattr(entity, "id", getattr(entity, "user_id", entity))

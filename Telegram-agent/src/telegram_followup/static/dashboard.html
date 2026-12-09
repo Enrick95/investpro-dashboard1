@@ -374,7 +374,7 @@
       state.busy = true; renderDetail();
       try {
         const res = await api(`/api/contacts/${id}/send`, { text });
-        toast(`Envoyé à ${c.display_name} ✓ (${res.sent_today} aujourd’hui)`);
+        toast(res.mode === "programmee" ? `Relance programmée pour ${c.display_name} ✓ Telegram la lui remet à sa prochaine connexion (${res.sent_today} aujourd’hui)` : `Envoyé à ${c.display_name} ✓ (${res.sent_today} aujourd’hui)`);
         state.busy = false;
         const rows = visible(); const i = rows.findIndex((r) => r.peer_id === id); const next = rows[i + 1] || null;
         await refresh(false);

@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Iterable
 
-AGENT_VERSION = "3"
+AGENT_VERSION = "4"
 # Change quand les règles d’analyse changent : le prochain lancement refait alors une analyse complète.
 SCAN_VERSION = "2.3"
 
@@ -38,8 +38,6 @@ SITE_CHECKS_PATH = APP_DIR / "data" / "site-checks.json"
 DEFAULT_SITE = "https://investprotrading.fr/vip"
 # Lien du site qui ouvre le WhatsApp d’Enrick avec un message déjà écrit (« je viens de Telegram »).
 WHATSAPP_LINK = os.getenv("TG_AGENT_WHATSAPP_LINK", "https://investprotrading.fr/whatsapp")
-# La page du VIP sur le site : les chauds et les froids y sont invités, pour voir à quoi ressemble le VIP.
-VIP_PAGE_LINK = os.environ.get("TG_AGENT_VIP_LINK", "https://investprotrading.fr/vip")
 # L’essai VIP gratuit sur compte démo s’arrête le 30 novembre 2026 à minuit (heure de Paris).
 ESSAI_END = datetime(2026, 11, 30, 23, 59, 59, tzinfo=timezone(timedelta(hours=1)))
 # Offre du moment pour les anciens abonnés : l’abonnement à -25 %, jusqu’au 30 novembre (heure de Paris). Après, la phrase disparaît des relances.
@@ -49,6 +47,13 @@ TELEGRAM_SERVICE_IDS = {777000, 42777}
 DAILY_SEND_LIMIT = 100
 MIN_SEND_INTERVAL = 3.0
 SENT_ACTION = "Relance envoyée depuis l’agent"
+# « Envoyer quand la personne est en ligne » : Telegram garde le message et le remet au moment où la personne se
+# connecte (date d’envoi spéciale 0x7FFFFFFE). Possible seulement si elle laisse voir son « vu pour la dernière fois » :
+# sinon Telegram refuse, et la relance part tout de suite, comme avant.
+WHEN_ONLINE = 0x7FFFFFFE
+SCHEDULED_ACTION = "Relance programmée depuis l’agent"
+# Dans une relance, « Clique ici » devient un lien vers le WhatsApp d’Enrick ; le reste du texte ne change pas.
+WHATSAPP_LINK_PHRASE = re.compile(r"clique ici", re.IGNORECASE)
 # « Tout envoyer » : une pause au hasard entre deux messages, pour ne pas ressembler à un robot aux yeux de Telegram.
 BATCH_PAUSE_SECONDS = (30.0, 60.0)
 BATCH_SENT_DETAIL = "envoyés avec « Tout envoyer » après relecture de la liste"
@@ -90,15 +95,15 @@ HISTORY_DEPTH = 40  # messages lus par conversation : une seule requête Telegra
 
 STATUS_VALUES = {
     "a_verifier", "vip_interesse", "appel_demande", "infos_broker_demandees",
-    "pas_interesse", "actif", "relance_envoyee", "reponse_attendue", "deja_invite",
+    "pas_interesse", "actif", "relance_envoyee", "reponse_attendue", "deja_invite", "relance_programmee",
 }
 HOT_STATUSES = {"vip_interesse", "appel_demande", "infos_broker_demandees"}
-FOLLOWUP_STATUSES = {"relance_envoyee", "reponse_attendue"}
+FOLLOWUP_STATUSES = {"relance_envoyee", "reponse_attendue", "relance_programmee"}
 STATUS_LABELS = {
     "a_verifier": "À vérifier", "vip_interesse": "VIP intéressé", "appel_demande": "Appel demandé",
     "infos_broker_demandees": "Infos broker demandées", "pas_interesse": "Ne plus contacter",
     "actif": "Déjà membre VIP", "relance_envoyee": "Relance envoyée", "reponse_attendue": "Réponse attendue",
-    "deja_invite": "Lien déjà envoyé",
+    "deja_invite": "Lien déjà envoyé", "relance_programmee": "Programmée : part à sa connexion",
 }
 FOLDER_BY_STATUS = {
     "pas_interesse": "fermes",
@@ -110,6 +115,7 @@ FOLDER_BY_STATUS = {
     "appel_demande": "manuel",
     "infos_broker_demandees": "manuel",
     "deja_invite": "attente",
+    "relance_programmee": "attente",
 }
 AGE_BUCKETS = (
     ("recent", "Moins de 3 mois", 0, 90),
@@ -235,6 +241,11 @@ def db_connect() -> sqlite3.Connection:
         ("vip_checked_at", "TEXT"),
         ("vip_group", "TEXT"),
         ("join_hint", "TEXT"),
+        # Relance programmée « quand il est en ligne » : son identifiant chez Telegram, et de quoi l’annuler proprement.
+        ("scheduled_msg_id", "INTEGER"),
+        ("scheduled_at", "TEXT"),
+        ("scheduled_from_status", "TEXT"),
+        ("scheduled_prev_followup_at", "TEXT"),
     ):
         if name not in columns:
             connection.execute(f"ALTER TABLE contacts ADD COLUMN {name} {kind}")
@@ -278,12 +289,12 @@ def set_meta(conn: sqlite3.Connection, values: dict[str, str]) -> None:
 
 
 def sends_today(conn: sqlite3.Connection, now: datetime | None = None) -> int:
-    """Relances envoyées par l’agent depuis minuit, heure de l’ordinateur."""
+    """Relances envoyées ou programmées par l’agent depuis minuit, heure de l’ordinateur."""
     local_now = (now or datetime.now(timezone.utc)).astimezone()
     start = local_now.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
     row = conn.execute(
-        "SELECT COUNT(*) FROM contact_events WHERE action=? AND at>=?",
-        (SENT_ACTION, start.isoformat(timespec="seconds")),
+        "SELECT COUNT(*) FROM contact_events WHERE action IN (?, ?) AND at>=?",
+        (SENT_ACTION, SCHEDULED_ACTION, start.isoformat(timespec="seconds")),
     ).fetchone()
     return int(row[0])
 
@@ -364,6 +375,9 @@ def classify_contact(row: sqlite3.Row, vip_verified: bool, now: datetime | None 
     elif join_hint == "abonnement":
         category = "abonne"
         reason = "A eu l’abonnement VIP d’après la conversation, et n’est plus dans le groupe VIP : message spécial anciens abonnés."
+    elif status == "relance_programmee":
+        category = "froid"
+        reason = "Relance programmée : Telegram la lui remet dès qu’il se connecte."
     elif status in HOT_STATUSES:
         category = "chaud"
         reason = {
@@ -388,6 +402,8 @@ def classify_contact(row: sqlite3.Row, vip_verified: bool, now: datetime | None 
         exclusion = "Ne veut plus être contacté"
     elif category == "invite":
         exclusion = "Lien VIP déjà envoyé"
+    elif status == "relance_programmee":
+        exclusion = "Relance programmée : elle part dès qu’il se connecte"
     elif "acces_pending" in sources:
         exclusion = "Demande d’accès VIP en attente sur le site : valide-la dans ton admin plutôt que de le relancer"
     elif any(source.startswith("essai_") for source in sources):
@@ -576,6 +592,16 @@ async def scan(
             existing = conn.execute("SELECT * FROM contacts WHERE peer_id=?", (entity.id,)).fetchone()
             previous = existing["status"] if existing else None
             status = decide_status(previous, bool(last.out), latest_incoming, opted_out)
+            delivered = False
+            if previous == "relance_programmee" and status != "pas_interesse":
+                # Telegram remet la relance quand il se connecte : un message plus récent que la programmation veut dire
+                # qu’elle est partie. Avant ça, ses anciens messages ne comptent pas comme une réponse.
+                scheduled_at = existing["scheduled_at"]
+                delivered = bool(scheduled_at) and last_at.isoformat(timespec="seconds") >= scheduled_at
+                if not delivered:
+                    status = "relance_programmee"
+                elif status == "relance_programmee":
+                    status = "reponse_attendue"
             folder = FOLDER_BY_STATUS.get(status, "manuel")
             if previous is None:
                 log_event(conn, entity.id, "Ajouté par l’analyse", STATUS_LABELS.get(status, status))
@@ -611,6 +637,12 @@ async def scan(
                     int(has_any(context_text, RELEVANT_TERMS)), join_hint_of(context_text),
                 ),
             )
+            if delivered:
+                conn.execute(
+                    "UPDATE contacts SET scheduled_msg_id=NULL, scheduled_at=NULL, scheduled_from_status=NULL, scheduled_prev_followup_at=NULL WHERE peer_id=?",
+                    (entity.id,),
+                )
+                log_event(conn, entity.id, "Relance reçue", "il s’est connecté, Telegram lui a remis la relance programmée")
             seen[entity.id] = entity
             found += 1
             if found % 20 == 0:
@@ -741,12 +773,22 @@ async def check_vip_members(client, conn: sqlite3.Connection, groups: list[dict]
     if stopped:
         issues.append("Telegram a demandé une longue pause : relance l’analyse plus tard pour finir le contrôle VIP")
 
+    pending = {
+        row["peer_id"]: row["scheduled_msg_id"]
+        for row in conn.execute("SELECT peer_id, scheduled_msg_id FROM contacts WHERE status='relance_programmee'")
+    }
     members = unknowns = 0
     for peer_id in peer_ids:
         if peer_id in member_of:
             members += 1
+            if peer_id in pending:
+                # A rejoint le VIP avant de se connecter : sa relance programmée est retirée, il ne la recevra pas.
+                cancelled = await _delete_scheduled(client, seen.get(peer_id, peer_id), pending[peer_id])
+                log_event(conn, peer_id, "Relance programmée annulée" if cancelled else "Relance programmée à retirer à la main",
+                          "a rejoint le VIP" if cancelled else "a rejoint le VIP : supprime le message programmé dans Telegram")
             conn.execute(
-                "UPDATE contacts SET status='actif', suggested_folder='actifs', vip_check='membre', vip_group=?, vip_checked_at=? WHERE peer_id=?",
+                "UPDATE contacts SET status='actif', suggested_folder='actifs', vip_check='membre', vip_group=?, vip_checked_at=?, "
+                "scheduled_msg_id=NULL, scheduled_at=NULL, scheduled_from_status=NULL, scheduled_prev_followup_at=NULL WHERE peer_id=?",
                 (member_of[peer_id], now_iso, peer_id),
             )
             log_event(conn, peer_id, "Trouvé dans un groupe VIP", member_of[peer_id])
@@ -797,6 +839,46 @@ def _send_failure(exc: Exception) -> tuple[str, str | None]:
     return f"Envoi impossible ({name}). Réessaie, ou envoie le message à la main dans Telegram.", None
 
 
+def with_whatsapp_link(text: str) -> str:
+    """La première fois que « Clique ici » apparaît, il devient un lien vers le WhatsApp d’Enrick (format compris par Telegram)."""
+    match = WHATSAPP_LINK_PHRASE.search(text)
+    if not match or "](" in text:
+        return text
+    return text[:match.start()] + "[" + match.group(0) + "](" + WHATSAPP_LINK + ")" + text[match.end():]
+
+
+async def _deliver(client, entity, text: str, when_online: bool):
+    """Envoie la relance : « Clique ici » en lien WhatsApp, sans aperçu de lien.
+
+    Avec `when_online`, Telegram garde le message et le remet quand la personne se connecte. Si elle cache son « vu pour
+    la dernière fois », Telegram refuse cette option : la relance part tout de suite.
+    Renvoie ("programmee", identifiant du message programmé) ou ("envoyee", None).
+    """
+    body = with_whatsapp_link(text)
+    if when_online:
+        try:
+            sent = await client.send_message(entity, body, link_preview=False, schedule=WHEN_ONLINE)
+            return "programmee", getattr(sent, "id", None)
+        except Exception as exc:
+            if type(exc).__name__ not in {"ScheduleStatusPrivateError", "ScheduleDateInvalidError"}:
+                raise
+    await client.send_message(entity, body, link_preview=False)
+    return "envoyee", None
+
+
+async def _delete_scheduled(client, entity, message_id: int | None) -> bool:
+    """Retire une relance programmée qui n’est pas encore partie. False si Telegram ne la retrouve pas ou refuse."""
+    from telethon.tl.functions.messages import DeleteScheduledMessagesRequest
+
+    if not message_id:
+        return False
+    try:
+        await client(DeleteScheduledMessagesRequest(peer=entity, id=[int(message_id)]))
+        return True
+    except Exception:
+        return False
+
+
 async def _resolve_contact(client, peer_id: int, username: str | None):
     """Retrouve la conversation par son identifiant (mémorisé à l’analyse), sinon par son @pseudo."""
     try:
@@ -812,8 +894,8 @@ async def _resolve_contact(client, peer_id: int, username: str | None):
     raise SendFailed("Telegram ne retrouve pas cette conversation : relance « Analyser Telegram » puis réessaie.")
 
 
-async def send_followup(peer_id: int, text: str, now: datetime | None = None) -> dict:
-    """Envoie la relance relue et validée par Enrick, depuis le compte support, puis la note."""
+async def send_followup(peer_id: int, text: str, now: datetime | None = None, when_online: bool = False) -> dict:
+    """Envoie (ou programme pour sa connexion) la relance relue et validée par Enrick, depuis le compte support, puis la note."""
     message = (text or "").strip()
     if not message:
         raise SendRefused("Le message est vide.")
@@ -839,7 +921,7 @@ async def send_followup(peer_id: int, text: str, now: datetime | None = None) ->
     try:
         try:
             entity = await _resolve_contact(client, peer_id, username)
-            await client.send_message(entity, message)
+            mode, scheduled_id = await _deliver(client, entity, message, when_online)
         except SendFailed:
             raise
         except Exception as exc:
@@ -852,19 +934,38 @@ async def send_followup(peer_id: int, text: str, now: datetime | None = None) ->
     finally:
         await client.disconnect()
 
-    count = _record_sent(peer_id, len(message), "relus et validés avant envoi", now)
-    return {"ok": True, "sent_today": count, "daily_limit": DAILY_SEND_LIMIT}
+    detail = "relus et validés avant envoi" + _delivery_note(when_online, mode)
+    count = _record_sent(peer_id, len(message), detail, now, mode=mode, scheduled_id=scheduled_id)
+    return {"ok": True, "mode": mode, "sent_today": count, "daily_limit": DAILY_SEND_LIMIT}
 
 
-def _record_sent(peer_id: int, length: int, detail: str, now: datetime | None = None) -> int:
-    """Note la relance partie (statut « réponse attendue ») et renvoie le nombre d’envois du jour."""
+def _delivery_note(when_online: bool, mode: str) -> str:
+    if mode == "programmee":
+        return ", part quand il se connecte"
+    if when_online:
+        return ", partie tout de suite : son « vu pour la dernière fois » est masqué"
+    return ""
+
+
+def _record_sent(peer_id: int, length: int, detail: str, now: datetime | None = None, mode: str = "envoyee", scheduled_id: int | None = None) -> int:
+    """Note la relance partie (« réponse attendue ») ou programmée, et renvoie le nombre de relances du jour."""
+    moment = (now or datetime.now(timezone.utc)).isoformat(timespec="seconds")
     conn = db_connect()
     try:
-        conn.execute(
-            "UPDATE contacts SET status='reponse_attendue', suggested_folder='attente', last_followup_at=? WHERE peer_id=?",
-            ((now or datetime.now(timezone.utc)).isoformat(timespec="seconds"), peer_id),
-        )
-        log_event(conn, peer_id, SENT_ACTION, f"{length} caractères, {detail}")
+        if mode == "programmee":
+            # On garde le statut d’avant et la relance précédente : « Annuler » remet le contact exactement comme il était.
+            conn.execute(
+                "UPDATE contacts SET scheduled_from_status=status, scheduled_prev_followup_at=last_followup_at, "
+                "status='relance_programmee', suggested_folder='attente', last_followup_at=?, scheduled_at=?, scheduled_msg_id=? WHERE peer_id=?",
+                (moment, moment, scheduled_id, peer_id),
+            )
+            log_event(conn, peer_id, SCHEDULED_ACTION, f"{length} caractères, {detail}")
+        else:
+            conn.execute(
+                "UPDATE contacts SET status='reponse_attendue', suggested_folder='attente', last_followup_at=? WHERE peer_id=?",
+                (moment, peer_id),
+            )
+            log_event(conn, peer_id, SENT_ACTION, f"{length} caractères, {detail}")
         conn.commit()
         return sends_today(conn, now)
     finally:
@@ -896,7 +997,7 @@ def _mark_vip_member(peer_id: int, group_title: str) -> None:
         conn.close()
 
 
-async def send_batch(peer_ids: list[int], state: dict, stop, pause: tuple[float, float] | None = None, sleep=None) -> None:
+async def send_batch(peer_ids: list[int], state: dict, stop, pause: tuple[float, float] | None = None, sleep=None, when_online: bool = False) -> None:
     """« Tout envoyer » : la liste relue par Enrick, chacun avec le message de sa catégorie, un envoi toutes les 30 à 60 s.
 
     Juste avant chaque envoi, le contact est reclassé (exclusions, limite du jour) et l’appartenance aux groupes VIP est
@@ -951,7 +1052,7 @@ async def send_batch(peer_ids: list[int], state: dict, stop, pause: tuple[float,
                     state["members"] += 1
                     continue
                 text = build_draft(row)
-                await client.send_message(entity, text)
+                mode, scheduled_id = await _deliver(client, entity, text, when_online)
             except SendFailed:
                 state["failed"] += 1
                 continue
@@ -964,8 +1065,10 @@ async def send_batch(peer_ids: list[int], state: dict, stop, pause: tuple[float,
                     return
                 state["failed"] += 1
                 continue
-            _record_sent(peer_id, len(text), BATCH_SENT_DETAIL)
+            _record_sent(peer_id, len(text), BATCH_SENT_DETAIL + _delivery_note(when_online, mode), mode=mode, scheduled_id=scheduled_id)
             state["sent"] += 1
+            if mode == "programmee":
+                state["scheduled"] = state.get("scheduled", 0) + 1
             if position < len(peer_ids) - 1:
                 wait = random.uniform(*(pause or BATCH_PAUSE_SECONDS))
                 state["next_at"] = time.time() + wait
@@ -978,6 +1081,52 @@ async def send_batch(peer_ids: list[int], state: dict, stop, pause: tuple[float,
     finally:
         state["current"] = None
         await client.disconnect()
+
+
+async def cancel_scheduled(peer_id: int) -> dict:
+    """Retire une relance programmée qui n’est pas encore partie : le contact redevient comme avant la programmation.
+
+    Si la personne s’est déjà connectée, la relance est partie : rien à annuler, le contact passe en « réponse attendue ».
+    """
+    conn = db_connect()
+    try:
+        row = conn.execute("SELECT * FROM contacts WHERE peer_id=?", (peer_id,)).fetchone()
+    finally:
+        conn.close()
+    if not row or row["status"] != "relance_programmee":
+        raise SendRefused("Aucune relance programmée pour ce contact.")
+    client = telegram_client()
+    await connect_client(client, interactive=False)
+    try:
+        entity = await _resolve_contact(client, peer_id, row["username"])
+        waiting = {message.id async for message in client.iter_messages(entity, scheduled=True)}
+        message_id = row["scheduled_msg_id"]
+        already_sent = not message_id or int(message_id) not in waiting
+        if not already_sent and not await _delete_scheduled(client, entity, message_id):
+            raise SendFailed("Telegram n’a pas pu retirer la relance programmée : supprime-la directement dans la conversation.")
+    finally:
+        await client.disconnect()
+    conn = db_connect()
+    try:
+        if already_sent:
+            conn.execute(
+                "UPDATE contacts SET status='reponse_attendue', suggested_folder='attente', scheduled_msg_id=NULL, scheduled_at=NULL, "
+                "scheduled_from_status=NULL, scheduled_prev_followup_at=NULL WHERE peer_id=?",
+                (peer_id,),
+            )
+            log_event(conn, peer_id, "Relance reçue", "il s’était déjà connecté : la relance programmée était partie")
+        else:
+            previous = row["scheduled_from_status"] or "a_verifier"
+            conn.execute(
+                "UPDATE contacts SET status=?, suggested_folder=?, last_followup_at=?, scheduled_msg_id=NULL, scheduled_at=NULL, "
+                "scheduled_from_status=NULL, scheduled_prev_followup_at=NULL WHERE peer_id=?",
+                (previous, FOLDER_BY_STATUS.get(previous, "relance"), row["scheduled_prev_followup_at"], peer_id),
+            )
+            log_event(conn, peer_id, "Relance programmée annulée", "à ta demande, avant qu’il ne se connecte")
+        conn.commit()
+    finally:
+        conn.close()
+    return {"ok": True, "already_sent": already_sent}
 
 
 async def sync_folders(apply: bool) -> None:
@@ -1127,7 +1276,8 @@ def show_draft(peer_id: int, name: str | None = None) -> None:
 
 
 def build_draft(row: sqlite3.Row, name: str | None = None, now: datetime | None = None) -> str:
-    """Message proposé selon la catégorie. Il pousse à rejoindre le VIP (affiliation ou abonnement), pas à tester."""
+    """Message proposé selon la catégorie. Tout le monde est envoyé sur WhatsApp (« Clique ici » devient le lien),
+    avec Telegram pour ceux qui n’ont pas WhatsApp. Il pousse à rejoindre le VIP (affiliation ou abonnement), pas à tester."""
     now = now or datetime.now(timezone.utc)
     try:
         category = classify_contact(row, True, now)["category"]
@@ -1140,6 +1290,8 @@ def build_draft(row: sqlite3.Row, name: str | None = None, now: datetime | None 
     free_line = "Avec un de mes brokers partenaires, le VIP est gratuit, sans abonnement. " + bonus_line
     subscription_line = "Sinon, il y a aussi l’abonnement."
     call_line = "Si besoin, on peut aussi se faire un petit appel pour en parler."
+    telegram_line = "Si tu n’as pas WhatsApp, réponds-moi directement ici."
+    contact = "👉 Clique ici pour m’écrire sur WhatsApp.\n" + telegram_line
     infra = "toute une nouvelle infrastructure : les signaux, le copy, le journal de trading et plein d’autres choses"
     if category == "abonne":
         hello = f"Salut {first}, ça fait un moment ! 👋" if first else "Salut, ça fait un moment ! 👋"
@@ -1152,16 +1304,14 @@ def build_draft(row: sqlite3.Row, name: str | None = None, now: datetime | None 
             ]
         else:
             parts = [hello, "Tu avais pris l’abonnement VIP. Si tu as envie de revenir, tu peux aussi rejoindre sans abonnement : " + brokers]
-        parts += [f"Écris-moi sur WhatsApp, je te remets dedans rapidement 👉 {WHATSAPP_LINK}", call_line]
+        parts += ["👉 Clique ici pour m’écrire sur WhatsApp, je te remets dedans rapidement.\n" + telegram_line, call_line]
     elif category == "chaud":
         parts = [
             f"Salut {first} ! 👋" if first else "Salut ! 👋",
             f"Tu m’avais demandé des infos pour rejoindre le VIP, je reviens vers toi. Entre-temps, j’ai mis en place {infra}.",
-            f"N’hésite pas à passer sur le site pour voir à quoi ressemble le VIP 👉 {VIP_PAGE_LINK}",
             "Si tu veux toujours le rejoindre, c’est le bon moment. On s’en occupe ensemble : "
             "je t’envoie le lien du broker, je te guide pour le dépôt et j’active ton accès.",
-            f"👉 Écris-moi sur WhatsApp : {WHATSAPP_LINK}",
-            "Ou réponds-moi directement ici, comme tu préfères.",
+            contact,
             free_line,
             subscription_line,
             call_line,
@@ -1171,7 +1321,7 @@ def build_draft(row: sqlite3.Row, name: str | None = None, now: datetime | None 
             f"Salut {first}, désolé pour le retour tardif ! 🙏" if first else "Salut, désolé pour le retour tardif ! 🙏",
             "J’ai bien vu ton message et je ne veux pas te laisser sans réponse. Si tu veux toujours rejoindre le VIP, "
             "écris-moi sur WhatsApp : je t’explique comment entrer et je t’accompagne pour la mise en place.",
-            f"👉 {WHATSAPP_LINK}",
+            contact,
             free_line,
             subscription_line,
             call_line,
@@ -1182,8 +1332,7 @@ def build_draft(row: sqlite3.Row, name: str | None = None, now: datetime | None 
             f"Salut {first}, j’espère que tu vas bien !" if first else "Salut, j’espère que tu vas bien !",
             "On avait échangé il y a quelque temps sur le trading. Depuis, j’ai mis en place toute une nouvelle infrastructure pour le VIP : "
             "les signaux et mes analyses, le journal de trading, le copy et plein d’autres choses.",
-            f"N’hésite pas à passer sur le site pour voir à quoi ça ressemble 👉 {VIP_PAGE_LINK}",
-            f"Si ça t’intéresse, écris-moi sur WhatsApp 👉 {WHATSAPP_LINK}",
+            "Si ça t’intéresse 👉 Clique ici pour m’écrire sur WhatsApp.\n" + telegram_line,
             "Ensuite, si tu veux, on se fait un petit appel pour que je t’explique tout ce que j’ai à disposition et ce que je peux t’apporter.",
             "Et si ce n’est plus d’actualité, dis-le-moi simplement, je ne te relancerai plus.",
         ]

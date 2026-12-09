@@ -270,7 +270,7 @@ def test_each_category_gets_a_message_that_pushes_to_join_through_whatsapp():
     cold = cli.build_draft(draft_row("JEAN-PIERRE Dupont"), now=now)
     assert cold.startswith("Salut Jean-Pierre, j’espère que tu vas bien !")
     # Les froids : court, la nouvelle infrastructure, WhatsApp puis un appel ; ni broker, ni dépôt, ni offre.
-    for words in ("nouvelle infrastructure", "les signaux et mes analyses", "le journal de trading", "le copy", "https://investprotrading.fr/whatsapp", "petit appel"):
+    for words in ("nouvelle infrastructure", "les signaux et mes analyses", "le journal de trading", "le copy", "Clique ici pour m’écrire sur WhatsApp", "petit appel"):
         assert words in cold, words
     assert cold.index("WhatsApp") < cold.index("petit appel")
     for words in ("broker", "dépôt", "abonnement", "-25", "gratuit"):
@@ -279,7 +279,7 @@ def test_each_category_gets_a_message_that_pushes_to_join_through_whatsapp():
     warm = cli.build_draft(draft_row("Sarah", outgoing=0), now=now)
     assert warm.startswith("Salut Sarah, désolé pour le retour tardif !") and "rejoindre le VIP" in warm
     hot = cli.build_draft(draft_row("Karim", status="infos_broker_demandees"), now=now)
-    assert hot.startswith("Salut Karim ! 👋") and "lien du broker" in hot and "Écris-moi sur WhatsApp : https://investprotrading.fr/whatsapp" in hot and "Ou réponds-moi directement ici" in hot
+    assert hot.startswith("Salut Karim ! 👋") and "lien du broker" in hot and "👉 Clique ici pour m’écrire sur WhatsApp." in hot
     assert "nouvelle infrastructure : les signaux, le copy, le journal de trading et plein d’autres choses" in hot
     assert "c’est le bon moment. On s’en occupe ensemble :" in hot and "je t’ai ouvert un WhatsApp" not in hot
     abo = cli.build_draft(draft_row("Lina", status="a_verifier") | {"join_hint": "abonnement"}, now=now)
@@ -300,12 +300,15 @@ def test_each_category_gets_a_message_that_pushes_to_join_through_whatsapp():
     for text in (warm, hot):
         assert text.index("bonus de 100") < text.index("Sinon, il y a aussi l’abonnement.") < text.index("petit appel")
     assert "bonus" not in cold
-    # Les chauds et les froids sont invités sur la page du VIP ; le lien du site passe avant WhatsApp, pour l’aperçu Telegram.
-    for text in (hot, cold):
-        assert "https://investprotrading.fr/vip" in text
-        assert text.index("investprotrading.fr/vip") < text.index("investprotrading.fr/whatsapp")
-    for text in (warm, abo):
-        assert "investprotrading.fr/vip" not in text
+    # Tout le monde est envoyé sur WhatsApp (« Clique ici » devient le lien), Telegram pour ceux qui ne l’ont pas ;
+    # plus de lien vers le site.
+    for text in (cold, warm, hot, abo, later):
+        assert "investprotrading.fr" not in text, "plus d’adresse dans le texte : « Clique ici » porte le lien"
+        assert "Clique ici pour m’écrire sur WhatsApp" in text
+        assert "Clique ici pour m’écrire sur WhatsApp" in text.split("\n\n")[text.split("\n\n").index(next(p for p in text.split("\n\n") if "Clique ici" in p))]
+        block = next(p for p in text.split("\n\n") if "Clique ici" in p)
+        assert block.endswith("Si tu n’as pas WhatsApp, réponds-moi directement ici."), "Telegram juste sous le lien WhatsApp"
+    assert "je te remets dedans rapidement" in abo
     assert cli.build_draft(draft_row("Telegram 12345")).startswith("Salut, j’espère")
     assert cli.first_name_from("🔥karim 95") == "Karim"
     assert cli.first_name_from("M.") is None
@@ -394,7 +397,7 @@ def test_platform_send_endpoint(server, env):
     finally:
         dashboard.TELEGRAM_LOCK.release()
     status, body, _ = call(server, "/api/contacts/401/send", {"text": "Encore"})
-    assert status == 409 and "Déjà relancé" in body["error"]
+    assert status == 409 and "Relance programmée" in body["error"], "par défaut, la relance attend sa connexion"
     assert [text for _, text in env["client"].sent] == ["Salut Karim"]
 
 
@@ -406,7 +409,7 @@ def test_platform_overview_and_detail(server, env):
     conn.commit()
     conn.close()
     status, body, _ = call(server, "/api/agent/overview")
-    assert status == 200 and body["agent_version"] == "3"
+    assert status == 200 and body["agent_version"] == "4"
     assert body["ready"] == 1 and body["categories"]["vip"] == 1
     assert set(body["categories"]) == {"chaud", "abonne", "tiede", "froid", "vip", "invite", "stop"}
     assert body["age_buckets"]["3m"] == 1 and body["age_buckets"]["1an"] == 1 and body["ready_age_buckets"]["3m"] == 1
@@ -564,7 +567,7 @@ def test_send_all_sends_each_ready_contact_its_category_message_and_rechecks_the
     conn = cli.db_connect()
     insert(conn, 404, "Déjà membre", status="actif", days=40)
     conn.close()
-    expected = {peer: cli.build_draft(row(peer)) for peer in (401, 402)}
+    expected = {peer: cli.with_whatsapp_link(cli.build_draft(row(peer))) for peer in (401, 402)}
     state, stop = new_batch_state(), threading.Event()
 
     asyncio.run(cli.send_batch([401, 402, 403, 404], state, stop, pause=(0, 0), sleep=no_wait))
@@ -646,7 +649,7 @@ def test_platform_send_all_endpoint(server, env, monkeypatch):
     assert view["running"] is False and view["sent"] == 2 and view["finished_at"]
     assert [entity for entity, _ in client.sent] == [("input", 401), ("input", 402)]
     status, overview, _ = call(server, "/api/agent/overview")
-    assert overview["batch"]["sent"] == 2 and overview["sent_today"] == 2 and overview["agent_version"] == "3"
+    assert overview["batch"]["sent"] == 2 and overview["sent_today"] == 2 and overview["agent_version"] == "4"
     status, body, _ = call(server, "/api/send-batch", {"peer_ids": [401]})
     assert status == 409 and "prêt" in body["error"], "déjà relancés : plus rien à envoyer"
     status, body, _ = call(server, "/api/send-batch", {"peer_ids": "401"})
@@ -655,3 +658,161 @@ def test_platform_send_all_endpoint(server, env, monkeypatch):
     assert status == 200 and body["ok"]
     assert dashboard.TELEGRAM_LOCK.acquire(blocking=False), "le lot fini libère Telegram"
     dashboard.TELEGRAM_LOCK.release()
+
+
+# « Envoyer quand la personne est en ligne » : Telegram remet la relance à sa connexion.
+
+def test_clique_ici_becomes_the_whatsapp_link_and_no_link_preview_is_shown(env):
+    ready_contact(401)
+    text = "Salut Karim !\n\n👉 Clique ici pour m’écrire sur WhatsApp.\nSi tu n’as pas WhatsApp, réponds-moi directement ici."
+    asyncio.run(cli.send_followup(401, text))
+    sent = env["client"].sent[0][1]
+    assert "[Clique ici](https://investprotrading.fr/whatsapp) pour m’écrire" in sent
+    assert sent.count("](") == 1, "seule la première fois devient un lien"
+    assert env["client"].sent_options[0]["link_preview"] is False
+    assert cli.with_whatsapp_link("Sans lien") == "Sans lien"
+    assert cli.with_whatsapp_link("[Clique ici](https://exemple.fr)") == "[Clique ici](https://exemple.fr)", "un lien écrit à la main est gardé"
+
+
+def test_when_online_the_followup_waits_for_his_connection_and_counts_today(env):
+    ready_contact(401)
+    conn = cli.db_connect()
+    conn.execute("UPDATE contacts SET status='vip_interesse' WHERE peer_id=401")
+    conn.commit()
+    conn.close()
+    result = asyncio.run(cli.send_followup(401, "Salut Karim", when_online=True))
+    assert result["mode"] == "programmee" and result["sent_today"] == 1
+    assert env["client"].sent_options[0]["schedule"] == cli.WHEN_ONLINE == 2147483646
+    after = row(401)
+    assert after["status"] == "relance_programmee" and after["scheduled_msg_id"] == 501 and after["scheduled_at"]
+    assert after["scheduled_from_status"] == "vip_interesse"
+    info = cli.classify_contact(after, True)
+    assert not info["can_send"] and "dès qu’il se connecte" in info["exclusion"]
+    assert info["status_label"] == "Programmée : part à sa connexion"
+    with pytest.raises(cli.SendRefused, match="Relance programmée"):
+        asyncio.run(cli.send_followup(401, "Encore", when_online=True))
+
+
+def test_a_hidden_last_seen_sends_the_followup_right_away(env):
+    ready_contact(401)
+    env["client"].private_status.add(401)
+    result = asyncio.run(cli.send_followup(401, "Salut Karim", when_online=True))
+    assert result["mode"] == "envoyee" and [text for _, text in env["client"].sent] == ["Salut Karim"]
+    assert "schedule" not in env["client"].sent_options[0]
+    assert row(401)["status"] == "reponse_attendue"
+    conn = cli.db_connect()
+    detail = conn.execute("SELECT detail FROM contact_events WHERE peer_id=401 AND action=?", (cli.SENT_ACTION,)).fetchone()["detail"]
+    conn.close()
+    assert "« vu pour la dernière fois » est masqué" in detail
+
+
+def test_the_analysis_sees_when_the_scheduled_followup_has_reached_him(env):
+    client = env["client"]
+    vip_channel(client, complete=True)
+    # Sarah avait écrit en dernier (tiède) : tant qu’elle ne s’est pas connectée, son vieux message n’est pas une réponse.
+    sarah = user(402, "Sarah", username="sarah")
+    client.add(sarah, [Msg(False, "je veux des infos sur le vip", 40), Msg(True, "salut", 41)])
+    karim = user(401, "Karim", username="karimb")
+    client.add(karim, [Msg(True, "Tu veux des infos ?", 30)])
+    asyncio.run(cli.scan(0, None, lambda c, p: None, interactive=False))
+    for peer in (401, 402):
+        conn = cli.db_connect()
+        conn.execute("UPDATE contacts SET vip_check='non_membre', relevant=1 WHERE peer_id=?", (peer,))
+        conn.commit()
+        conn.close()
+        asyncio.run(cli.send_followup(peer, "Relance", when_online=True))
+    asyncio.run(cli.scan(0, None, lambda c, p: None, interactive=False))
+    assert row(402)["status"] == "relance_programmee" and row(401)["status"] == "relance_programmee", "pas encore connectés"
+    # Karim se connecte : Telegram lui remet la relance, qui devient le dernier message de la conversation.
+    client.dialogs = [(entity, messages) for entity, messages in client.dialogs if entity.id != 401]
+    client.add(karim, [Msg(True, "Relance", -0.01), Msg(True, "Tu veux des infos ?", 30)])
+    asyncio.run(cli.scan(0, None, lambda c, p: None, interactive=False))
+    after = row(401)
+    assert after["status"] == "reponse_attendue" and after["scheduled_msg_id"] is None
+    assert row(402)["status"] == "relance_programmee"
+    conn = cli.db_connect()
+    events = [r["action"] for r in conn.execute("SELECT action FROM contact_events WHERE peer_id=401")]
+    conn.close()
+    assert "Relance reçue" in events
+
+
+def test_joining_the_vip_before_connecting_cancels_the_scheduled_followup(env):
+    client = env["client"]
+    main_vip = vip_channel(client, complete=True)
+    karim = user(401, "Karim", username="karimb")
+    client.add(karim, [Msg(True, "Tu veux des infos ?", 30)])
+    asyncio.run(cli.scan(0, None, lambda c, p: None, interactive=False))
+    conn = cli.db_connect()
+    conn.execute("UPDATE contacts SET vip_check='non_membre', relevant=1 WHERE peer_id=401")
+    conn.commit()
+    conn.close()
+    asyncio.run(cli.send_followup(401, "Relance", when_online=True))
+    client.visible[main_vip.id] = [999, 401]
+    asyncio.run(cli.scan(0, None, lambda c, p: None, interactive=False))
+    after = row(401)
+    assert after["status"] == "actif" and after["scheduled_msg_id"] is None
+    assert client.deleted_scheduled == [(401, [501])] and client.scheduled[401] == []
+
+
+def test_a_scheduled_followup_can_be_cancelled_until_he_connects(server, env):
+    client = env["client"]
+    ready_contact(401)
+    ready_contact(402, "Sarah", "sarah")
+    conn = cli.db_connect()
+    conn.execute("UPDATE contacts SET status='infos_broker_demandees' WHERE peer_id=401")
+    conn.commit()
+    conn.close()
+    status, body, _ = call(server, "/api/contacts/401/send", {"text": "Salut Karim"})
+    assert status == 200 and body["mode"] == "programmee", "« quand il est en ligne » par défaut"
+    dashboard.SEND_STATE["last_at"] = 0.0
+    status, body, _ = call(server, "/api/contacts/402/send", {"text": "Salut Sarah", "when_online": False})
+    assert status == 200 and body["mode"] == "envoyee"
+    status, overview, _ = call(server, "/api/agent/overview")
+    karim = next(c for c in overview["contacts"] if c["peer_id"] == 401)
+    assert karim["status"] == "relance_programmee" and karim["scheduled_at"] and overview["sent_today"] == 2
+    status, body, _ = call(server, "/api/contacts/401/cancel-scheduled", {})
+    assert status == 200 and body["already_sent"] is False and "annulée" in body["message"]
+    after = row(401)
+    assert after["status"] == "infos_broker_demandees" and after["last_followup_at"] is None, "remis comme avant"
+    assert cli.classify_contact(after, True)["can_send"]
+    status, body, _ = call(server, "/api/contacts/401/cancel-scheduled", {})
+    assert status == 409 and "Aucune relance programmée" in body["error"]
+    # Déjà connecté : la relance est partie, rien à annuler.
+    dashboard.SEND_STATE["last_at"] = 0.0
+    status, body, _ = call(server, "/api/contacts/401/send", {"text": "Salut Karim"})
+    client.scheduled[401] = []
+    status, body, _ = call(server, "/api/contacts/401/cancel-scheduled", {})
+    assert status == 200 and body["already_sent"] is True and row(401)["status"] == "reponse_attendue"
+    status, body, _ = call(server, "/api/contacts/401/send", {"text": "x", "when_online": "oui"})
+    assert status == 400
+
+
+def test_a_scheduled_followup_must_be_cancelled_before_closing_the_contact(server, env):
+    """Sinon le message partirait quand même à sa connexion, alors qu’Enrick l’a marqué « ne plus contacter »."""
+    client = env["client"]
+    ready_contact(401)
+    status, body, _ = call(server, "/api/contacts/401/send", {"text": "Salut Karim"})
+    assert status == 200 and body["mode"] == "programmee"
+    for path, payload in (("do-not-contact", {}), ("invited", {}), ("mark-followup", {}), ("status", {"status": "pas_interesse"})):
+        status, body, _ = call(server, f"/api/contacts/401/{path}", payload)
+        assert status == 409 and "Annuler la relance programmée" in body["error"], path
+    assert row(401)["status"] == "relance_programmee" and client.scheduled[401], "rien n’a bougé"
+    status, body, _ = call(server, "/api/contacts/401/status", {"status": "relance_programmee"})
+    assert status == 400, "ce statut n’est posé que par l’agent"
+    status, body, _ = call(server, "/api/contacts/401/cancel-scheduled", {})
+    assert status == 200 and not client.scheduled[401]
+    status, body, _ = call(server, "/api/contacts/401/do-not-contact", {})
+    assert status == 200 and row(401)["status"] == "pas_interesse"
+
+
+def test_send_all_waits_for_each_connection_and_reports_it(env):
+    client = env["client"]
+    vip_channel(client, complete=True)
+    ready_contact(401)
+    ready_contact(402, "Sarah", "sarah")
+    client.private_status.add(402)
+    state = new_batch_state()
+    asyncio.run(cli.send_batch([401, 402], state, threading.Event(), pause=(0, 0), sleep=no_wait, when_online=True))
+    assert state["sent"] == 2 and state["scheduled"] == 1
+    assert row(401)["status"] == "relance_programmee" and row(402)["status"] == "reponse_attendue"
+    assert all(options["link_preview"] is False for options in client.sent_options)

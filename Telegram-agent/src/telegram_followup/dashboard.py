@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlparse
 from .cli import (
     AGE_BUCKETS, AGENT_VERSION, CONFIG_PATH, DAILY_SEND_LIMIT, FOLDER_BY_STATUS, MIN_SEND_INTERVAL,
     SCAN_VERSION, SESSION_PATH, STATUS_LABELS, STATUS_VALUES, SendFailed, SendRefused, build_draft,
-    classify_contact, db_connect, log_event, meta_value, scan, send_batch, send_followup, sends_today,
+    cancel_scheduled, classify_contact, db_connect, log_event, meta_value, scan, send_batch, send_followup, sends_today,
 )
 
 
@@ -58,9 +58,9 @@ def _scan_worker() -> None:
         TELEGRAM_LOCK.release()
 
 
-def _batch_worker(peer_ids: list[int]) -> None:
+def _batch_worker(peer_ids: list[int], when_online: bool = True) -> None:
     try:
-        asyncio.run(send_batch(peer_ids, BATCH_STATE, BATCH_STOP))
+        asyncio.run(send_batch(peer_ids, BATCH_STATE, BATCH_STOP, when_online=when_online))
     except Exception as exc:  # affiché dans le panneau admin
         BATCH_STATE["stopped_reason"] = str(exc) or type(exc).__name__
     finally:
@@ -109,6 +109,17 @@ def auto_scan_due(now: datetime | None = None) -> bool:
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=timezone.utc)
     return (now or datetime.now(timezone.utc)) - moment > timedelta(hours=12)
+
+
+SCHEDULED_PENDING = "Une relance programmée attend sa connexion : clique d’abord sur « Annuler la relance programmée »."
+
+
+def _when_online(payload: dict) -> bool:
+    """« Envoyer quand la personne est en ligne » : activé sauf si l’admin dit le contraire."""
+    value = payload.get("when_online", True)
+    if not isinstance(value, bool):
+        raise ValueError("Option « quand il est en ligne » invalide.")
+    return value
 
 
 def _peer_id(path: str, index: int) -> int:
@@ -198,6 +209,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             "vip_check": row["vip_check"] if "vip_check" in keys else None,
             "vip_group": row["vip_group"] if "vip_group" in keys else None,
             "vip_checked_at": row["vip_checked_at"] if "vip_checked_at" in keys else None,
+            "scheduled_at": row["scheduled_at"] if "scheduled_at" in keys else None,
             **info,
         }
 
@@ -404,6 +416,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if parsed.path.startswith("/api/contacts/") and parsed.path.endswith("/send"):
                 self._send_followup(parsed.path, payload)
                 return
+            if parsed.path.startswith("/api/contacts/") and parsed.path.endswith("/cancel-scheduled"):
+                self._cancel_scheduled(parsed.path)
+                return
             if parsed.path.startswith("/api/contacts/") and parsed.path.endswith("/status"):
                 self._set_contact_status(parsed.path, payload)
                 return
@@ -444,6 +459,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def _start_batch(self, payload: dict) -> None:
         """Lance le « Tout envoyer » sur la liste qu’Enrick a sous les yeux (identifiants dans l’ordre affiché)."""
         peer_ids = payload.get("peer_ids")
+        when_online = _when_online(payload)
         if not isinstance(peer_ids, list) or not peer_ids or not all(isinstance(value, int) and not isinstance(value, bool) for value in peer_ids):
             raise ValueError("Liste de contacts invalide.")
         if len(peer_ids) > DAILY_SEND_LIMIT or len(set(peer_ids)) != len(peer_ids):
@@ -472,10 +488,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
         BATCH_STOP.clear()
         BATCH_STATE.clear()
         BATCH_STATE.update(
-            running=True, total=len(ready), sent=0, skipped=0, members=0, failed=0, current=None, next_at=None,
+            running=True, total=len(ready), sent=0, scheduled=0, skipped=0, members=0, failed=0, current=None, next_at=None, when_online=when_online,
             phase="connexion", stopped_reason=None, started_at=datetime.now(timezone.utc).isoformat(timespec="seconds"), finished_at=None,
         )
-        threading.Thread(target=_batch_worker, args=(ready,), daemon=True).start()
+        threading.Thread(target=_batch_worker, args=(ready, when_online), daemon=True).start()
         minutes = math.ceil(len(ready) * sum(cli_pause()) / 2 / 60)
         self._json({"started": True, "total": len(ready), "minutes": minutes})
 
@@ -484,6 +500,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         text = payload.get("text")
         if not isinstance(text, str):
             raise ValueError("Le texte du message est manquant.")
+        when_online = _when_online(payload)
         if not TELEGRAM_LOCK.acquire(blocking=False):
             self._json({"error": "Une analyse ou un autre envoi est en cours : attends quelques secondes."}, 409)
             return
@@ -494,7 +511,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._json({"error": f"Patiente {math.ceil(wait)} s entre deux envois."}, 429)
                 return
             try:
-                result = asyncio.run(send_followup(peer_id, text))
+                result = asyncio.run(send_followup(peer_id, text, when_online=when_online))
             except SendRefused as exc:
                 self._json({"error": str(exc)}, 409)
                 return
@@ -510,15 +527,40 @@ class DashboardHandler(BaseHTTPRequestHandler):
             SEND_STATE["running"] = False
             TELEGRAM_LOCK.release()
 
+    def _cancel_scheduled(self, path: str) -> None:
+        """Retire une relance programmée qui n’est pas encore partie (elle attend que la personne se connecte)."""
+        peer_id = _peer_id(path, 3)
+        if not TELEGRAM_LOCK.acquire(blocking=False):
+            self._json({"error": "Une analyse ou un envoi est en cours : réessaie dans quelques secondes."}, 409)
+            return
+        try:
+            try:
+                result = asyncio.run(cancel_scheduled(peer_id))
+            except SendRefused as exc:
+                self._json({"error": str(exc)}, 409)
+                return
+            except SendFailed as exc:
+                self._json({"error": str(exc)}, 502)
+                return
+            except RuntimeError as exc:
+                self._json({"error": str(exc)}, 503)
+                return
+            self._json({**result, "message": "Il s’était déjà connecté : la relance est partie." if result["already_sent"] else "Relance programmée annulée : il ne la recevra pas."})
+        finally:
+            TELEGRAM_LOCK.release()
+
     def _set_contact_status(self, path: str, payload: dict) -> None:
         peer_id = _peer_id(path, 3)
         status = payload.get("status")
-        if status not in STATUS_VALUES:
+        if status not in STATUS_VALUES or status == "relance_programmee":
             raise ValueError("Statut invalide.")
         folder = FOLDER_BY_STATUS.get(status, "manuel")
         conn = db_connect()
         try:
             current = conn.execute("SELECT status FROM contacts WHERE peer_id=?", (peer_id,)).fetchone()
+            if current and current["status"] == "relance_programmee":
+                self._json({"error": SCHEDULED_PENDING}, 409)
+                return
             if current and current["status"] in {"actif", "pas_interesse"} and status != "pas_interesse":
                 self._json({"error": "Statut protégé : ce contact actif ou fermé reste exclu des relances."}, 409)
                 return
@@ -545,6 +587,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if not current:
                 self._json({"error": "Contact introuvable."}, 404)
                 return
+            if kind in {"do-not-contact", "invited"} and current["status"] == "relance_programmee":
+                self._json({"error": SCHEDULED_PENDING}, 409)
+                return
             if kind == "do-not-contact":
                 conn.execute("UPDATE contacts SET status='pas_interesse', suggested_folder='fermes' WHERE peer_id=?", (peer_id,))
                 log_event(conn, peer_id, "Marqué « ne plus contacter »")
@@ -567,6 +612,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         conn = db_connect()
         try:
             current = conn.execute("SELECT status FROM contacts WHERE peer_id=?", (peer_id,)).fetchone()
+            if current and current["status"] == "relance_programmee":
+                self._json({"error": SCHEDULED_PENDING}, 409)
+                return
             if current and current["status"] in {"actif", "pas_interesse"}:
                 self._json({"error": "Relance bloquée : ce contact est actif ou fermé."}, 409)
                 return

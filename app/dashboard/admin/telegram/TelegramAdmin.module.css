@@ -154,4 +154,18 @@
 .batchBar{height:6px;border-radius:99px;background:#20241f;overflow:hidden}
 .batchBar span{display:block;height:100%;background:var(--tg);border-radius:inherit;transition:width .4s ease}
 .batchList{margin:0;padding-left:18px;color:var(--muted);font-size:12px;display:grid;gap:4px}
-@media (prefers-reduced-motion:reduce){.batchBar span{transition:none}}
+
+/* « Envoyer quand la personne est en ligne » et relances programmées */
+.onlineSwitch{position:relative;display:flex;align-items:flex-start;gap:12px;padding:12px 14px;border:1px solid #8fc9ff33;border-radius:12px;background:#8fc9ff0a;cursor:pointer}
+.onlineSwitch input{position:absolute;opacity:0;width:1px;height:1px;margin:0}
+.switchTrack{flex-shrink:0;position:relative;width:36px;height:21px;margin-top:1px;border-radius:99px;background:#262b25;border:1px solid #3a4039;transition:background .2s,border-color .2s}
+.switchTrack span{position:absolute;top:2px;left:2px;width:15px;height:15px;border-radius:50%;background:#c3c6bd;transition:transform .2s,background .2s}
+.onlineSwitch input:checked+.switchTrack{background:var(--tg);border-color:var(--tg)}
+.onlineSwitch input:checked+.switchTrack span{transform:translateX(15px);background:#0b0d0b}
+.onlineSwitch input:focus-visible+.switchTrack{outline:2px solid var(--tg);outline-offset:3px}
+.onlineSwitch b{display:block;font-size:13px}
+.onlineSwitch small{display:block;margin-top:2px;font-size:12px;line-height:1.5;color:var(--muted)}
+.scheduledBox{display:flex;gap:10px;align-items:flex-start;padding:12px 14px;border-radius:12px;border:1px solid #8fc9ff45;background:#8fc9ff0d;font-size:13px;line-height:1.55;color:#d7ebfb}
+.scheduledBox>svg{flex-shrink:0;margin-top:2px;color:var(--tg)}
+.catTag svg{vertical-align:-1px}
+@media (prefers-reduced-motion:reduce){.batchBar span,.switchTrack,.switchTrack span{transition:none}}
