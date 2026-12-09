@@ -280,7 +280,8 @@ def test_each_category_gets_a_message_that_pushes_to_join_through_whatsapp():
     assert warm.startswith("Salut Sarah, désolé pour le retour tardif !") and "rejoindre le VIP" in warm
     hot = cli.build_draft(draft_row("Karim", status="infos_broker_demandees"), now=now)
     assert hot.startswith("Salut Karim ! 👋") and "lien du broker" in hot and "👉 Clique ici pour m’écrire sur WhatsApp." in hot
-    assert "une toute nouvelle infrastructure, avec les signaux, le copy (relié à mon propre compte), le journal de trading et plein d’autres choses." in hot
+    assert ("une toute nouvelle infrastructure, avec les signaux, le copy (relié à mon propre compte) et le journal de trading, "
+            "mais aussi de la formation, de l’accompagnement et plein d’autres choses.") in hot
     assert "le copy (relié à mon propre compte)" in cold
     assert "c’est le bon moment. On s’en occupe ensemble :" in hot and "je t’ai ouvert un WhatsApp" not in hot
     abo = cli.build_draft(draft_row("Lina", status="a_verifier") | {"join_hint": "abonnement"}, now=now)
@@ -310,6 +311,11 @@ def test_each_category_gets_a_message_that_pushes_to_join_through_whatsapp():
         block = next(p for p in text.split("\n\n") if "Clique ici" in p)
         assert block.endswith("Si tu n’as pas WhatsApp, réponds-moi directement ici."), "Telegram juste sous le lien WhatsApp"
     assert "je te remets dedans rapidement" in abo
+    # Les 4 messages annoncent les nouveautés du VIP : copy relié au compte d’Enrick, formation et accompagnement.
+    for text in (cold, warm, hot, abo, later):
+        assert "le copy (relié à mon propre compte)" in text and "mais aussi de la formation, de l’accompagnement et plein d’autres choses." in text
+    assert later.split("\n\n")[1].startswith("Tu avais pris l’abonnement VIP. On arrive bientôt en 2027, et il y a de bonnes choses qui arrivent sur le VIP")
+    assert warm.split("\n\n")[2].startswith("Si tu veux toujours rejoindre le VIP, écris-moi sur WhatsApp")
     assert cli.build_draft(draft_row("Telegram 12345")).startswith("Salut, j’espère")
     assert cli.first_name_from("🔥karim 95") == "Karim"
     assert cli.first_name_from("M.") is None

@@ -1301,23 +1301,26 @@ def build_draft(row: sqlite3.Row, name: str | None = None, now: datetime | None 
     else:
         coming = "Il y a de bonnes choses qui arrivent"
     copy = "le copy (relié à mon propre compte)"
+    extras = "mais aussi de la formation, de l’accompagnement et plein d’autres choses"
+    news = f"{coming} sur le VIP : une toute nouvelle infrastructure, avec les signaux, {copy} et le journal de trading, {extras}."
     if category == "abonne":
         hello = f"Salut {first}, ça fait un moment ! 👋" if first else "Salut, ça fait un moment ! 👋"
         brokers = "tu ouvres ton compte chez un de mes brokers partenaires avec mon lien, tu fais ton dépôt, et le VIP est gratuit. " + bonus_line
         if now <= SUBSCRIPTION_OFFER_END:
             parts = [
                 hello,
-                "Tu avais pris l’abonnement VIP. Bonne nouvelle si tu veux revenir : en ce moment, l’abonnement est à -25 %, jusqu’au 30 novembre.",
+                "Tu avais pris l’abonnement VIP. " + news,
+                "Bonne nouvelle si tu veux revenir : en ce moment, l’abonnement est à -25 %, jusqu’au 30 novembre.",
                 "Tu peux aussi rejoindre sans abonnement : " + brokers,
             ]
         else:
-            parts = [hello, "Tu avais pris l’abonnement VIP. Si tu as envie de revenir, tu peux aussi rejoindre sans abonnement : " + brokers]
+            parts = [hello, "Tu avais pris l’abonnement VIP. " + news, "Si tu as envie de revenir, tu peux aussi rejoindre sans abonnement : " + brokers]
         parts += ["👉 Clique ici pour m’écrire sur WhatsApp, je te remets dedans rapidement.\n" + telegram_line, call_line]
     elif category == "chaud":
         parts = [
             f"Salut {first} ! 👋" if first else "Salut ! 👋",
             f"Tu m’avais demandé des infos pour rejoindre le VIP, je reviens vers toi. {coming} : une toute nouvelle infrastructure, "
-            f"avec les signaux, {copy}, le journal de trading et plein d’autres choses.",
+            f"avec les signaux, {copy} et le journal de trading, {extras}.",
             "Si tu veux toujours le rejoindre, c’est le bon moment. On s’en occupe ensemble : "
             "je t’envoie le lien du broker, je te guide pour le dépôt et j’active ton accès.",
             contact,
@@ -1328,8 +1331,8 @@ def build_draft(row: sqlite3.Row, name: str | None = None, now: datetime | None 
     elif category == "tiede":
         parts = [
             f"Salut {first}, désolé pour le retour tardif ! 🙏" if first else "Salut, désolé pour le retour tardif ! 🙏",
-            "J’ai bien vu ton message et je ne veux pas te laisser sans réponse. Si tu veux toujours rejoindre le VIP, "
-            "écris-moi sur WhatsApp : je t’explique comment entrer et je t’accompagne pour la mise en place.",
+            "J’ai bien vu ton message et je ne veux pas te laisser sans réponse. " + news,
+            "Si tu veux toujours rejoindre le VIP, écris-moi sur WhatsApp : je t’explique comment entrer et je t’accompagne pour la mise en place.",
             contact,
             free_line,
             subscription_line,
@@ -1340,7 +1343,7 @@ def build_draft(row: sqlite3.Row, name: str | None = None, now: datetime | None 
         parts = [
             f"Salut {first}, j’espère que tu vas bien !" if first else "Salut, j’espère que tu vas bien !",
             f"On avait échangé il y a quelque temps sur le trading. {coming} sur le VIP : une toute nouvelle infrastructure, "
-            f"avec les signaux et mes analyses, {copy}, le journal de trading et plein d’autres choses.",
+            f"avec les signaux et mes analyses, {copy} et le journal de trading, {extras}.",
             "Si ça t’intéresse 👉 Clique ici pour m’écrire sur WhatsApp.\n" + telegram_line,
             "Ensuite, si tu veux, on se fait un petit appel pour que je t’explique tout ce que j’ai à disposition et ce que je peux t’apporter.",
             "Et si ce n’est plus d’actualité, dis-le-moi simplement, je ne te relancerai plus.",
