@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useMemo, useState, type KeyboardEvent } from "react";
-import { Ban, CheckCircle2, Clock, Copy, ExternalLink, Laptop, Loader2, MailCheck, RefreshCw, ScanSearch, Search, Send, SendHorizontal, ShieldAlert, ShieldCheck, SkipForward, Square, Undo2 } from "lucide-react";
+import { Ban, CheckCircle2, Clock, Copy, ExternalLink, FlaskConical, Laptop, Loader2, MailCheck, RefreshCw, ScanSearch, Search, Send, SendHorizontal, ShieldAlert, ShieldCheck, SkipForward, Square, Undo2 } from "lucide-react";
 import s from "./TelegramAdmin.module.css";
 
 /**
@@ -10,9 +10,10 @@ import s from "./TelegramAdmin.module.css";
  * Un message ne part que quand Enrick clique sur « Envoyer » (un contact) ou lance « Tout envoyer » (la liste affichée,
  * après confirmation), depuis son compte support.
  * « Envoyer quand la personne est en ligne » (agent v4) : Telegram garde le message et le remet à sa prochaine connexion.
+ * Test (agent v5) : les 4 relances partent sur un compte d’Enrick, après vérification du nom du compte.
  */
 const AGENT = "http://127.0.0.1:8765";
-const AGENT_VERSION = "4";
+const AGENT_VERSION = "5";
 const ONLINE_KEY = "tg-agent-envoi-en-ligne";
 const SCHEDULED = "relance_programmee";
 
@@ -95,6 +96,8 @@ export default function AgentTelegram() {
   const [notice, setNotice] = useState("");
   const [confirmAll, setConfirmAll] = useState(false);
   const [whenOnline, setWhenOnline] = useState(true);
+  const [testUser, setTestUser] = useState("");
+  const [testAccount, setTestAccount] = useState<{ name: string; username: string } | null>(null);
 
   const load = useCallback(async () => {
     try { const overview = await agent<Overview>("/api/agent/overview"); setData(overview); setState("online"); }
@@ -129,6 +132,7 @@ export default function AgentTelegram() {
   // Un agent v3 ignorerait le réglage : on ne le montre qu’à partir de la v4.
   const canSchedule = Number(data?.agent_version || 0) >= 4;
   const online = canSchedule && whenOnline;
+  const canTest = Number(data?.agent_version || 0) >= 5;
   const scheduledCount = useMemo(() => (data?.contacts || []).filter(contact => contact.status === SCHEDULED).length, [data]);
   // « Tout envoyer » : les contacts affichés et prêts, dans l’ordre de la liste, sans dépasser la limite du jour.
   const allTargets = useMemo(() => data ? visible.filter(contact => contact.can_send).slice(0, Math.max(0, data.daily_send_limit - data.sent_today)) : [], [data, visible]);
@@ -187,6 +191,25 @@ export default function AgentTelegram() {
     setBusy("cancel"); setNotice("");
     try { const result = await agent<{ message: string }>(`/api/contacts/${peerId}/cancel-scheduled`, {}); setNotice(result.message); await load(); await loadDetail(peerId); }
     catch (cause) { setNotice(cause instanceof Error ? cause.message : "Annulation impossible."); }
+    finally { setBusy(""); }
+  }
+  // Test sur un de ses comptes : d’abord on retrouve le compte (son nom), puis Enrick confirme l’envoi des 4 messages.
+  async function checkTestAccount() {
+    if (busy) return;
+    if (!testUser.trim()) { setNotice("Écris le @ d’un de tes comptes Telegram."); return; }
+    setBusy("test-check"); setNotice(""); setTestAccount(null);
+    try { setTestAccount(await agent<{ name: string; username: string }>("/api/test-messages", { username: testUser.trim() })); }
+    catch (cause) { setNotice(cause instanceof Error ? cause.message : "Compte introuvable."); }
+    finally { setBusy(""); }
+  }
+  async function sendTestMessages() {
+    if (busy || !testAccount) return;
+    setBusy("test-send"); setNotice("");
+    try {
+      const result = await agent<{ sent: number; name: string; username: string }>("/api/test-messages", { username: testAccount.username, send: true });
+      setNotice(`${result.sent} messages de test envoyés à ${result.name} (@${result.username}) ✓ Ouvre ce compte dans Telegram pour voir le rendu.`);
+      setTestAccount(null);
+    } catch (cause) { setNotice(cause instanceof Error ? cause.message : "Envoi du test impossible."); }
     finally { setBusy(""); }
   }
   async function stopAll() {
@@ -256,6 +279,25 @@ export default function AgentTelegram() {
           ? "Telegram garde le message et le lui remet à sa prochaine connexion, même si ton Mac est éteint. Si elle masque son « vu pour la dernière fois », il part tout de suite."
           : "Désactivé : les messages partent tout de suite, même si la personne n’est pas connectée."}</small></span>
     </label>}
+
+    {canTest && <details className={s.testBox}>
+      <summary><FlaskConical size={15} aria-hidden="true" />Tester les 4 messages sur un de tes comptes</summary>
+      <div className={s.testInner}>
+        <p className={s.muted}>Les relances des chauds, des tièdes, des froids et des anciens abonnés partent tout de suite sur le compte que tu indiques, avec son prénom, exactement comme un prospect les reçoit. Rien n’est noté dans tes relances.</p>
+        <div className={s.actionsRow}>
+          <label className={s.search}><span aria-hidden="true">@</span><input value={testUser} onChange={event => { setTestUser(event.target.value); setTestAccount(null); }} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); void checkTestAccount(); } }} placeholder="ton_pseudo" aria-label="Pseudo Telegram du compte de test" autoComplete="off" spellCheck={false} /></label>
+          <button type="button" className={s.ghost} disabled={!!busy || data.scan_running || !!data.batch?.running} onClick={() => void checkTestAccount()}>{busy === "test-check" ? <Loader2 size={14} className={s.spin} aria-hidden="true" /> : <Search size={14} aria-hidden="true" />}Vérifier le compte</button>
+        </div>
+        {testAccount && <div className={s.batchBox}>
+          <b>Envoyer les 4 messages à {testAccount.name} (@{testAccount.username}) ?</b>
+          <small className={s.muted}>Vérifie que c’est bien un de tes comptes : les messages partent tout de suite.</small>
+          <div className={s.actionsRow}>
+            <button type="button" className={s.primaryBtn} disabled={!!busy} onClick={() => void sendTestMessages()}>{busy === "test-send" ? <Loader2 size={14} className={s.spin} aria-hidden="true" /> : <Send size={14} aria-hidden="true" />}{busy === "test-send" ? "Envoi…" : "Envoyer le test"}</button>
+            <button type="button" className={s.ghost} onClick={() => setTestAccount(null)}>Annuler</button>
+          </div>
+        </div>}
+      </div>
+    </details>}
 
     {data.batch?.running ? <div className={s.batchBox} role="status">
       <div className={s.batchHead}><b><Loader2 size={14} className={s.spin} aria-hidden="true" /> Envoi en cours · {data.batch.sent ?? 0} / {data.batch.total ?? 0}</b>

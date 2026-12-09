@@ -432,7 +432,7 @@ def test_platform_overview_and_detail(server, env):
     conn.commit()
     conn.close()
     status, body, _ = call(server, "/api/agent/overview")
-    assert status == 200 and body["agent_version"] == "4"
+    assert status == 200 and body["agent_version"] == "5"
     assert body["ready"] == 1 and body["categories"]["vip"] == 1
     assert set(body["categories"]) == {"chaud", "abonne", "tiede", "froid", "vip", "invite", "stop"}
     assert body["age_buckets"]["3m"] == 1 and body["age_buckets"]["1an"] == 1 and body["ready_age_buckets"]["3m"] == 1
@@ -672,7 +672,7 @@ def test_platform_send_all_endpoint(server, env, monkeypatch):
     assert view["running"] is False and view["sent"] == 2 and view["finished_at"]
     assert [entity for entity, _ in client.sent] == [("input", 401), ("input", 402)]
     status, overview, _ = call(server, "/api/agent/overview")
-    assert overview["batch"]["sent"] == 2 and overview["sent_today"] == 2 and overview["agent_version"] == "4"
+    assert overview["batch"]["sent"] == 2 and overview["sent_today"] == 2 and overview["agent_version"] == "5"
     status, body, _ = call(server, "/api/send-batch", {"peer_ids": [401]})
     assert status == 409 and "prêt" in body["error"], "déjà relancés : plus rien à envoyer"
     status, body, _ = call(server, "/api/send-batch", {"peer_ids": "401"})
@@ -839,3 +839,77 @@ def test_send_all_waits_for_each_connection_and_reports_it(env):
     assert state["sent"] == 2 and state["scheduled"] == 1
     assert row(401)["status"] == "relance_programmee" and row(402)["status"] == "reponse_attendue"
     assert all(options["link_preview"] is False for options in client.sent_options)
+
+
+def test_the_four_test_messages_are_the_real_ones_in_order():
+    now = datetime(2026, 12, 9, 14, tzinfo=timezone.utc)
+    drafts = cli.test_drafts("Enrick", now)
+    assert [category for category, _ in drafts] == ["chaud", "tiede", "froid", "abonne"]
+    texts = dict(drafts)
+    assert texts["chaud"].startswith("Salut Enrick ! 👋\n\nTu m’avais demandé des infos")
+    assert texts["tiede"].startswith("Salut Enrick, désolé pour le retour tardif !")
+    assert texts["froid"].startswith("Salut Enrick, j’espère que tu vas bien !")
+    assert texts["abonne"].startswith("Salut Enrick, ça fait un moment !")
+    assert all("On arrive bientôt en 2027" in text and "Clique ici" in text for text in texts.values())
+
+
+def test_usernames_for_the_test_are_cleaned_or_refused():
+    for value in ("@enrick_test", "enrick_test", " https://t.me/enrick_test ", "t.me/enrick_test/"):
+        assert cli.clean_username(value) == "enrick_test"
+    for value in ("", "@", "+33612345678", "https://t.me/+AbCdEf", "@ab", "@bad-name", None, 42):
+        with pytest.raises(cli.SendRefused):
+            cli.clean_username(value)
+
+
+def test_test_messages_check_the_account_then_send_the_four_messages(server, env):
+    client = env["client"]
+    client.add_account(user(7001, "Enrick", "B", username="enrick_test"))
+    client.add_account(user(7002, "Bot", username="robot_bot", bot=True))
+    canal = channel(7003, "Canal InvestPro")
+    canal.username = "canal_test"
+    client.add_account(canal)
+    ready_contact(401)
+    before = [dict(r) for r in cli.db_connect().execute("SELECT * FROM contacts")]
+    # 1. Vérification : le nom du compte, rien n’est envoyé.
+    status, body, _ = call(server, "/api/test-messages", {"username": "@enrick_test"})
+    assert status == 200 and body["name"] == "Enrick B" and body["username"] == "enrick_test" and not client.sent
+    # 2. Envoi : les 4 relances, dans l’ordre, avec le lien WhatsApp et sans aperçu.
+    status, body, _ = call(server, "/api/test-messages", {"username": "enrick_test", "send": True})
+    assert status == 200 and body["sent"] == 4 and body["name"] == "Enrick B"
+    assert [getattr(entity, "id", None) for entity, _ in client.sent] == [7001] * 4
+    texts = [text for _, text in client.sent]
+    assert texts[0].startswith("Salut Enrick ! 👋") and "retour tardif" in texts[1] and "j’espère que tu vas bien" in texts[2] and "ça fait un moment" in texts[3]
+    assert all("[Clique ici](https://investprotrading.fr/whatsapp)" in text for text in texts)
+    assert all(options == {"link_preview": False} for options in client.sent_options), "tout de suite, sans programmation"
+    # La file des relances et le compteur du jour ne bougent pas.
+    assert [dict(r) for r in cli.db_connect().execute("SELECT * FROM contacts")] == before
+    assert cli.sends_today(cli.db_connect()) == 0
+    # Refus : pseudo invalide, inconnu, bot.
+    status, body, _ = call(server, "/api/test-messages", {"username": "+33612345678", "send": True})
+    assert status == 400 and "Pseudo Telegram invalide" in body["error"]
+    status, body, _ = call(server, "/api/test-messages", {"username": "@inconnu_total", "send": True})
+    assert status == 409 and "Aucun compte Telegram trouvé pour @inconnu_total" in body["error"]
+    for name in ("@robot_bot", "@canal_test"):
+        status, body, _ = call(server, "/api/test-messages", {"username": name, "send": True})
+        assert status == 409 and "n’est pas un compte personnel" in body["error"], name
+    status, body, _ = call(server, "/api/test-messages", {"username": "@enrick_test", "send": "oui"})
+    assert status == 400
+    assert len(client.sent) == 4, "aucun envoi en plus après les refus"
+
+
+def test_test_messages_wait_while_telegram_is_busy(server, env):
+    env["client"].add_account(user(7001, "Enrick", username="enrick_test"))
+    assert dashboard.TELEGRAM_LOCK.acquire(blocking=False)
+    try:
+        status, body, _ = call(server, "/api/test-messages", {"username": "@enrick_test", "send": True})
+    finally:
+        dashboard.TELEGRAM_LOCK.release()
+    assert status == 409 and not env["client"].sent
+
+
+def test_a_test_account_that_blocked_the_support_gets_a_clear_message(env):
+    client = env["client"]
+    client.add_account(user(7001, "Enrick", username="enrick_test"))
+    client.send_error = errors.UserIsBlockedError(request=None)
+    with pytest.raises(cli.SendFailed, match="a bloqué InvestPro Support"):
+        asyncio.run(cli.send_test_messages("@enrick_test", sleep=no_wait))

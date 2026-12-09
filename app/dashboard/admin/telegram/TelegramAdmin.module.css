@@ -168,4 +168,13 @@
 .scheduledBox{display:flex;gap:10px;align-items:flex-start;padding:12px 14px;border-radius:12px;border:1px solid #8fc9ff45;background:#8fc9ff0d;font-size:13px;line-height:1.55;color:#d7ebfb}
 .scheduledBox>svg{flex-shrink:0;margin-top:2px;color:var(--tg)}
 .catTag svg{vertical-align:-1px}
-@media (prefers-reduced-motion:reduce){.batchBar span,.switchTrack,.switchTrack span{transition:none}}
+/* Test des 4 messages sur un compte d’Enrick */
+.testBox{padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:#0f120f}
+.testBox>summary{display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;font-weight:600;list-style:none}
+.testBox>summary::-webkit-details-marker{display:none}
+.testBox>summary::after{content:"▾";margin-left:auto;color:var(--muted);transition:transform .2s}
+.testBox[open]>summary::after{transform:rotate(180deg)}
+.testBox>summary:focus-visible{outline:2px solid var(--tg);outline-offset:4px;border-radius:6px}
+.testInner{display:grid;gap:10px;margin-top:10px}
+.testInner .search>span{font-size:13px}
+@media (prefers-reduced-motion:reduce){.batchBar span,.switchTrack,.switchTrack span,.testBox>summary::after{transition:none}}

@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlparse
 from .cli import (
     AGE_BUCKETS, AGENT_VERSION, CONFIG_PATH, DAILY_SEND_LIMIT, FOLDER_BY_STATUS, MIN_SEND_INTERVAL,
     SCAN_VERSION, SESSION_PATH, STATUS_LABELS, STATUS_VALUES, SendFailed, SendRefused, build_draft,
-    cancel_scheduled, classify_contact, db_connect, log_event, meta_value, scan, send_batch, send_followup, sends_today,
+    cancel_scheduled, classify_contact, clean_username, find_test_account, send_test_messages, db_connect, log_event, meta_value, scan, send_batch, send_followup, sends_today,
 )
 
 
@@ -413,6 +413,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 BATCH_STOP.set()
                 self._json({"ok": True, "message": "Arrêt demandé : le message en cours se termine, puis plus rien ne part."})
                 return
+            if parsed.path == "/api/test-messages":
+                self._test_messages(payload)
+                return
             if parsed.path.startswith("/api/contacts/") and parsed.path.endswith("/send"):
                 self._send_followup(parsed.path, payload)
                 return
@@ -522,6 +525,33 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._json({"error": str(exc)}, 503)
                 return
             SEND_STATE["last_at"] = time.monotonic()
+            self._json(result)
+        finally:
+            SEND_STATE["running"] = False
+            TELEGRAM_LOCK.release()
+
+    def _test_messages(self, payload: dict) -> None:
+        """Test sur un compte d’Enrick : `send` absent ou faux retrouve le compte (son nom), `send: true` envoie les 4 relances."""
+        username = clean_username(payload.get("username"))
+        send = payload.get("send", False)
+        if not isinstance(send, bool):
+            raise ValueError("Option « send » invalide.")
+        if not TELEGRAM_LOCK.acquire(blocking=False):
+            self._json({"error": "Une analyse ou un envoi est en cours : réessaie dans quelques secondes."}, 409)
+            return
+        SEND_STATE["running"] = send
+        try:
+            try:
+                result = asyncio.run(send_test_messages(username) if send else find_test_account(username))
+            except SendRefused as exc:
+                self._json({"error": str(exc)}, 409)
+                return
+            except SendFailed as exc:
+                self._json({"error": str(exc)}, 502)
+                return
+            except RuntimeError as exc:
+                self._json({"error": str(exc)}, 503)
+                return
             self._json(result)
         finally:
             SEND_STATE["running"] = False

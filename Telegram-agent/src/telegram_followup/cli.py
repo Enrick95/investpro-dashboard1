@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Iterable
 
-AGENT_VERSION = "4"
+AGENT_VERSION = "5"
 # Change quand les règles d’analyse changent : le prochain lancement refait alors une analyse complète.
 SCAN_VERSION = "2.3"
 
@@ -937,6 +937,94 @@ async def send_followup(peer_id: int, text: str, now: datetime | None = None, wh
     detail = "relus et validés avant envoi" + _delivery_note(when_online, mode)
     count = _record_sent(peer_id, len(message), detail, now, mode=mode, scheduled_id=scheduled_id)
     return {"ok": True, "mode": mode, "sent_today": count, "daily_limit": DAILY_SEND_LIMIT}
+
+
+# Test sur un compte d’Enrick : les 4 relances partent tout de suite sur le @pseudo qu’il indique, pour voir le rendu
+# dans Telegram (lien « Clique ici », mise en page). Rien n’est noté dans la file et la limite du jour n’est pas touchée.
+TEST_USERNAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]{3,31}$")
+TEST_ORDER = ("chaud", "tiede", "froid", "abonne")
+
+
+def clean_username(value: object) -> str:
+    """« @pseudo », « pseudo » ou « t.me/pseudo » donnent « pseudo ». Tout le reste est refusé (numéro, lien d’invitation…)."""
+    text = value.strip() if isinstance(value, str) else ""
+    text = re.sub(r"^(?:https?://)?(?:www\.)?(?:t|telegram)\.me/", "", text, flags=re.IGNORECASE).strip().strip("/").lstrip("@")
+    if not TEST_USERNAME.match(text):
+        raise SendRefused("Pseudo Telegram invalide : écris-le comme @pseudo.")
+    return text
+
+
+def test_drafts(first: str | None, now: datetime | None = None) -> list[tuple[str, str]]:
+    """Les 4 relances, exactement comme un prospect de chaque catégorie les reçoit : chauds, tièdes, froids, anciens abonnés."""
+    now = now or datetime.now(timezone.utc)
+    base = {"display_name": first or "", "username": None, "status": "a_verifier", "last_message_outgoing": 1,
+            "last_message_at": (now - timedelta(days=120)).isoformat(timespec="seconds"), "vip_check": "non_membre"}
+    rows = {"chaud": {**base, "status": "infos_broker_demandees"}, "tiede": {**base, "last_message_outgoing": 0},
+            "froid": base, "abonne": {**base, "join_hint": "abonnement"}}
+    return [(category, build_draft(rows[category], name=first, now=now)) for category in TEST_ORDER]
+
+
+def _account_label(entity, username: str) -> dict:
+    name = " ".join(part for part in (getattr(entity, "first_name", None), getattr(entity, "last_name", None)) if part).strip()
+    return {"name": name or "Sans nom", "first_name": first_name_from(name), "username": getattr(entity, "username", None) or username}
+
+
+async def _test_account(client, username: str):
+    """Le compte de test, retrouvé par son @pseudo : un compte personnel, jamais un groupe, un canal ou un bot."""
+    try:
+        entity = await client.get_entity(username)
+    except Exception as exc:
+        if type(exc).__name__ == "FloodWaitError":
+            raise SendFailed(_send_failure(exc)[0]) from exc
+        raise SendRefused(f"Aucun compte Telegram trouvé pour @{username} : vérifie le pseudo.") from exc
+    if type(entity).__name__ != "User" or getattr(entity, "bot", False):
+        raise SendRefused(f"@{username} n’est pas un compte personnel (groupe, canal ou bot) : indique le @ d’un de tes comptes.")
+    return entity
+
+
+def _test_failure(exc: Exception) -> str:
+    name = type(exc).__name__
+    if name == "UserIsBlockedError":
+        return "Ce compte a bloqué InvestPro Support : débloque-le, puis relance le test."
+    if name in {"InputUserDeactivatedError", "UserDeactivatedError", "UserDeactivatedBanError"}:
+        return "Ce compte Telegram n’existe plus : prends un autre de tes comptes."
+    return _send_failure(exc)[0]
+
+
+async def find_test_account(username: str) -> dict:
+    """Retrouve le compte de test sans rien envoyer : Enrick voit son nom et confirme que c’est bien un des siens."""
+    username = clean_username(username)
+    client = telegram_client()
+    await connect_client(client, interactive=False)
+    try:
+        return _account_label(await _test_account(client, username), username)
+    finally:
+        await client.disconnect()
+
+
+async def send_test_messages(username: str, now: datetime | None = None, pause: float = 1.5, sleep=None) -> dict:
+    """Envoie tout de suite les 4 relances sur le compte de test, dans l’ordre chauds, tièdes, froids, anciens abonnés."""
+    import asyncio
+
+    username = clean_username(username)
+    sleep = sleep or asyncio.sleep
+    client = telegram_client()
+    await connect_client(client, interactive=False)
+    try:
+        entity = await _test_account(client, username)
+        label = _account_label(entity, username)
+        drafts = test_drafts(label["first_name"], now)
+        for index, (_, text) in enumerate(drafts):
+            if index:
+                await sleep(pause)
+            try:
+                await client.send_message(entity, with_whatsapp_link(text), link_preview=False)
+            except Exception as exc:
+                done = f" ({index} message(s) de test déjà partis.)" if index else ""
+                raise SendFailed(_test_failure(exc) + done) from exc
+    finally:
+        await client.disconnect()
+    return {"ok": True, "sent": len(drafts), **label}
 
 
 def _delivery_note(when_online: bool, mode: str) -> str:

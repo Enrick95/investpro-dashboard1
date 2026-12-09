@@ -46,6 +46,7 @@ class FakeClient:
         self.participant = {}      # group id -> callable(peer_id) -> True/False or raises
         self.cached = set()        # peer ids resolvable without username
         self.usernames = {}        # username -> peer id
+        self.accounts = {}         # username -> User retrouvé par get_entity sans conversation
         self.send_error = None
         self.sent = []
         self.sent_options = []     # options de chaque envoi (aperçu de lien, programmation)
@@ -112,6 +113,20 @@ class FakeClient:
                 raise errors.UserNotParticipantError(request=None)
             return object()
         raise AssertionError(f"Requête inattendue : {type(request).__name__}")
+
+    def add_account(self, entity):
+        """Un compte qu’on retrouve par son @pseudo sans conversation avec le support (ex. un compte de test d’Enrick)."""
+        self.accounts[entity.username] = entity
+
+    async def get_entity(self, peer):
+        if isinstance(peer, str):
+            if peer in self.accounts:
+                return self.accounts[peer]
+            for entity, _ in self.dialogs:
+                if getattr(entity, "username", None) == peer:
+                    return entity
+            raise ValueError(f'No user has "{peer}" as username')
+        raise AssertionError("get_entity n’est appelé qu’avec un @pseudo")
 
     async def get_input_entity(self, peer):
         if isinstance(peer, str):
