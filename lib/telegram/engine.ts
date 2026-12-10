@@ -1,6 +1,6 @@
 // Deterministic signal calculations. No trading execution or market-price inference.
 export type Signal = {asset:string;side:'BUY'|'SELL';entry:number;sl:number;targets:number[]};
-export type Parsed = {kind:'signal';signal:Signal}|{kind:'tp';target:number}|{kind:'sl'}|{kind:'be'}|{kind:'cancel'}|{kind:'ignore'}|{kind:'review';reason:string};
+export type Parsed = {kind:'signal';signal:Signal}|{kind:'tp';target:number;result_r?:number}|{kind:'sl'}|{kind:'be'}|{kind:'cancel'}|{kind:'ignore'}|{kind:'review';reason:string};
 export type Event = {message_id:number;date:number;reply_to:number|null;parsed:Parsed;received_at?:string};
 export type Trade = Signal & {id:number;date:string;status:'pending'|'win'|'loss'|'be'|'cancelled'|'review';target:number;r:number|null};
 const norm=(s:string)=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase();
@@ -59,7 +59,7 @@ export function buildStats(events:Event[]){
   }
   if(p.kind==='tp'){
    if(!t.targets[p.target-1]||(t.status==='loss'||t.status==='be')){t.status='review';t.r=null;issues.push({message:e.message_id,reason:'TP inconnu ou contradictoire avec un SL.'});continue;}
-   t.target=Math.max(t.target,p.target);t.status='win';t.r=Math.abs(t.targets[t.target-1]-t.entry)/Math.abs(t.entry-t.sl);
+   t.target=Math.max(t.target,p.target);t.status='win';t.r=p.result_r??Math.abs(t.targets[t.target-1]-t.entry)/Math.abs(t.entry-t.sl);
   }else if(p.kind==='sl'){
    if(t.status==='win'||t.status==='be'){t.status='review';t.r=null;issues.push({message:e.message_id,reason:'SL contradictoire avec un TP sur le même signal.'});continue;}
    t.status='loss';t.r=-1;
