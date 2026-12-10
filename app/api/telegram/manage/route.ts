@@ -8,7 +8,9 @@ export async function GET(){try{
 export async function POST(req:Request){try{
  if(process.env.VERCEL_ENV==='preview')return Response.json({error:'La connexion du bot se gère sur le site principal, pas sur cette Preview.'},{status:403});
  if(!(await access()).admin)return Response.json({error:'Accès refusé'},{status:403});
- if(req.headers.get('origin')!==target())return Response.json({error:'Origine refusée'},{status:403});
+ const requestOrigin=req.headers.get('origin')??'';
+ const allowedOrigins=new Set([target(),'https://investprotrading.fr','https://www.investprotrading.fr']);
+ if(!allowedOrigins.has(requestOrigin))return Response.json({error:'Origine refusée'},{status:403});
  const secret=process.env.TELEGRAM_WEBHOOK_SECRET??'';if(!/^[A-Za-z0-9_-]{32,256}$/.test(secret))throw Error('CONFIG');
  const me=await telegram('getMe');if(me.username?.toLowerCase()!=='investprotradingbot')return Response.json({error:'Le token ne correspond pas à @InvestProTradingBOT.'},{status:400});
  const chat=await telegram('getChat',{chat_id:channel()});if(chat.type!=='channel')throw Error('CONFIG');
