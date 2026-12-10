@@ -25,9 +25,9 @@ export async function POST(req:Request){
   const m=u.channel_post??u.edited_channel_post;
   if(!m||m.chat?.type!=='channel'||String(m.chat.id)!==channel())return Response.json({ok:true});
   if(!Number.isSafeInteger(u.update_id)||!Number.isSafeInteger(m.message_id)||!Number.isSafeInteger(m.date)||m.date<=0)return new Response(null,{status:400});
-  // Channel-origin posts only; forwarded signals are held for manual review.
+  // Parse forwarded posts too; message content is unchanged by Telegram forwarding.
   const text=typeof m.text==='string'?m.text:typeof m.caption==='string'?m.caption:'';
-  const parsed:Parsed=m.forward_origin?{kind:'review',reason:'Message transféré : vérification manuelle requise.'}:parseMessage(text);
+  const parsed:Parsed=parseMessage(text);
   const reply=m.reply_to_message?.chat?.id===m.chat.id&&Number.isSafeInteger(m.reply_to_message?.message_id)?m.reply_to_message.message_id:null;
   const {error}=await database().rpc('investpro_receive_telegram',{p_chat:channel(),p_message:m.message_id,p_revision:m.edit_date??m.date,p_update:u.update_id,p_date:m.date,p_reply:reply,p_parsed:parsed});
   if(error)return Response.json({error:'Sauvegarde indisponible'},{status:503});

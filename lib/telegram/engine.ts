@@ -1,18 +1,19 @@
 // Deterministic signal calculations. No trading execution or market-price inference.
 export type Signal = {asset:string;side:'BUY'|'SELL';entry:number;sl:number;targets:number[]};
-export type Parsed = {kind:'signal';signal:Signal}|{kind:'tp';target:number}|{kind:'sl'}|{kind:'be'}|{kind:'cancel'}|{kind:'ignore'}|{kind:'review';reason:string};
+export type Parsed = {kind:'signal';signal:Signal}|{kind:'tp';target:number;result_r?:number}|{kind:'sl'}|{kind:'be'}|{kind:'cancel'}|{kind:'ignore'}|{kind:'review';reason:string};
 export type Event = {message_id:number;date:number;reply_to:number|null;parsed:Parsed;received_at?:string};
 export type Trade = Signal & {id:number;date:string;status:'pending'|'win'|'loss'|'be'|'cancelled'|'review';target:number;r:number|null};
 const norm=(s:string)=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase();
 export function parseMessage(text:string):Parsed {
  const s=norm(text), num='(\\d+(?:[.,]\\d+)?)', n=(x:string)=>Number(x.replace(',','.'));
- if(/\b(ACTIF|ENTREE)\s*:/.test(s)){
-  const asset=s.match(/ACTIF\s*:\s*([A-Z0-9/.]+)/)?.[1];
-  const side=s.match(/DIRECTION\s*:\s*(BUY|SELL)\b/)?.[1] as Signal['side']|undefined;
-  const zone=s.match(new RegExp('ENTREE\\s*:\\s*'+num+'(?:\\s*[-–—]\\s*'+num+')?'));
+ const header=s.match(/(?:^|\n)\s*([A-Z0-9/.]{3,12})\s*[—–-]\s*(BUY|SELL)\b/);
+ if(/\b(ACTIF|ENTREE|ENTRY)\s*:/.test(s)||header){
+  const asset=s.match(/ACTIF\s*:\s*([A-Z0-9/.]+)/)?.[1]??header?.[1];
+  const side=(s.match(/DIRECTION\s*:\s*(BUY|SELL)\b/)?.[1]??header?.[2]) as Signal['side']|undefined;
+  const zone=s.match(new RegExp('(?:ENTREE|ENTRY)\\s*:\\s*'+num+'(?:\\s*[-–—]\\s*'+num+')?'));
   const stop=s.match(new RegExp('(?:STOP\\s*LOSS|SL)\\s*:\\s*'+num));
   const targets:number[]=[];let invalid=false;
-  for(const m of s.matchAll(new RegExp('TP\\s*(\\d+)\\s*:\\s*'+num,'g'))){const i=Number(m[1])-1;if(i<0||i>19||targets[i]!==undefined){invalid=true;break;}targets[i]=n(m[2]);}
+  for(const m of s.matchAll(new RegExp('TP\\s*(\\d+)\\s*(?::|\\|)\\s*'+num,'g'))){const i=Number(m[1])-1;if(i<0||i>19||targets[i]!==undefined){invalid=true;break;}targets[i]=n(m[2]);}
   if(!asset||!side||!zone||!stop||!targets.length||invalid)return {kind:'review',reason:'Signal incomplet ou TP dupliqué.'};
   const lo=Math.min(n(zone[1]),n(zone[2]??zone[1])),hi=Math.max(n(zone[1]),n(zone[2]??zone[1])),entry=(lo+hi)/2,sl=n(stop[1]),sign=side==='BUY'?1:-1;
   if(![lo,hi,entry,sl].every(x=>Number.isFinite(x)&&x>0)||(side==='BUY'?sl>=lo:sl<=hi)||Array.from({length:targets.length},(_,i)=>targets[i]).some((p,i)=>!Number.isFinite(p)||p<=0||(p-(side==='BUY'?hi:lo))*sign<=0||(i>0&&(p-targets[i-1])*sign<=0)))return {kind:'review',reason:'Zone, stop ou ordre des TP incohérents.'};
@@ -58,7 +59,7 @@ export function buildStats(events:Event[]){
   }
   if(p.kind==='tp'){
    if(!t.targets[p.target-1]||(t.status==='loss'||t.status==='be')){t.status='review';t.r=null;issues.push({message:e.message_id,reason:'TP inconnu ou contradictoire avec un SL.'});continue;}
-   t.target=Math.max(t.target,p.target);t.status='win';t.r=Math.abs(t.targets[t.target-1]-t.entry)/Math.abs(t.entry-t.sl);
+   t.target=Math.max(t.target,p.target);t.status='win';t.r=p.result_r??Math.abs(t.targets[t.target-1]-t.entry)/Math.abs(t.entry-t.sl);
   }else if(p.kind==='sl'){
    if(t.status==='win'||t.status==='be'){t.status='review';t.r=null;issues.push({message:e.message_id,reason:'SL contradictoire avec un TP sur le même signal.'});continue;}
    t.status='loss';t.r=-1;

@@ -23,6 +23,9 @@ const corrected=buildStats([base,ev(2,'ANNULÉ',1),ev(3,'Stop loss touché',1)])
 assert.equal(buildStats([ev(2,'TP2 TOUCHER',1),base]).trades[0].target,2);
 assert.equal(buildStats([base,ev(2,'TP2 TOUCHER',1),ev(3,'TP2 TOUCHER',1)]).trades[0].r,out.trades[0].r);
 assert.equal(buildStats([{...base,date:Date.parse('2026-09-30T22:30:00Z')/1000}]).trades[0].date,'2026-10-01');
+// Format Blue Edge (messages transférés) et correction du R.
+const blue=parseMessage('GOLD — BUY\nEntry : 4257.4 - 4252.97\nSL : 4244.26\nTP1 | 4271\nTP2 | 4284');assert.equal(blue.kind,'signal');assert.equal(blue.signal.asset,'GOLD');assert.deepEqual(blue.signal.targets,[4271,4284]);
+assert.equal(buildStats([base,{...ev(2,'TP1 TOUCHER',1),parsed:{kind:'tp',target:1,result_r:1.5}}]).trades[0].r,1.5);
 console.log('Telegram : 23 assertions réussies (signaux, TP/SL, corrections, doublons, ordre et fuseau).');
 let writes=[],scheduled=[],mirrored=[],delivered=0,mirrorOutcome='created';
 let mirror=async(db,post)=>{assert.equal(db,fakeDb);mirrored.push(post);return mirrorOutcome;};
