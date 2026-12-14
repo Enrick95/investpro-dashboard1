@@ -586,7 +586,7 @@ def run():
  import win32event,win32api,winerror
  mutex=win32event.CreateMutex(None,False,'Local\\InvestProHosted')
  if win32api.GetLastError()==winerror.ERROR_ALREADY_EXISTS:raise RuntimeError('Un hebergeur tourne deja.')
- c=settings();c['max_accounts']=50;private(STATE/'instances');running={};failure_since=None;crashes={}
+ c=settings();c['max_accounts']=100;private(STATE/'instances');running={};failure_since=None;crashes={}
  stop_terminals(STATE/'instances')
  def stop(key):
   p,_=running.pop(key);p.terminate()

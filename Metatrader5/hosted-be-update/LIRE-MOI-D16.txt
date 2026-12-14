@@ -63,5 +63,14 @@ RETOUR ARRIERE
 RESULTAT : connecteur relance a 19:22 avec le blocage ; plus aucune fenetre UAC ; les terminaux MT5 demarrent
 sans « LiveUpdate start » ; premiers envois MT5 acceptes a 19:25 (« ENVOI ACCEPTE MT5 »).
 
-A savoir : 3 comptes restent en « capacity » (plafond de 50 comptes du connecteur pour 53 connexions) ; les
-comptes en « AUTHENTIFICATION REFUSEE » (code -6) ont un mot de passe ou un serveur a corriger sur le site.
+PLAFOND DE COMPTES (14/12 20:06, demande d'Enrick)
+- host.py du PC : c['max_accounts']=50 passe a 100 (copie de l'ancien fichier : host.py.avant-limite-100).
+  Raison : les nouveaux comptes restaient en « capacity » (« En attente du premier releve MetaTrader » sur le
+  site) car 50 comptes tournaient deja. La protection memoire reste active (pas de nouveau terminal si la
+  memoire est chargee a 90 % ou s'il reste moins de 2 Go) ; 8,2 Go libres sur 12 au moment du changement.
+- Le connecteur demarre un terminal toutes les 15 secondes : apres une relance, compter 10 a 15 minutes
+  pour que tous les comptes soient repartis.
+- Le blocage des mises a jour a aussi ete cree pour le nouveau compte FTMO ajoute a 19:55.
+
+A savoir : les comptes en « AUTHENTIFICATION REFUSEE » (code -6) ont un mot de passe ou un serveur a corriger
+sur le site.
