@@ -5,9 +5,9 @@ import os,sys,json,time,uuid,shutil,subprocess,getpass,urllib.request,urllib.err
 from pathlib import Path
 from datetime import datetime,timezone
 BASE=Path(__file__).resolve().parent
-# MT5 6380+ (« Client Terminal AVX2 ») demande les droits admin a chaque demarrage : fenetre UAC que personne ne
-# valide sur le serveur, terminaux bloques, journal arrete. Lances sans elevation, ils tournent avec les droits
-# normaux du compte, qui suffisent a la lecture du journal. La securite de Windows (UAC) reste inchangee.
+# Sans effet sur les fenetres UAC « Client Terminal AVX2 » : c'est le programme de mise a jour de MetaTrader
+# (liveupdate\terminal64.exe /updateadmin) qui demande l'administrateur. La vraie correction (blocage des mises a
+# jour automatiques des terminaux du connecteur) est decrite dans LIRE-MOI-D16.txt. Ligne gardee, sans danger.
 os.environ.setdefault('__COMPAT_LAYER','RunAsInvoker')
 STATE=(Path(os.environ.get('LOCALAPPDATA',str(BASE)))/'InvestProHosted').resolve()
 SITE='https://investprotrading.fr'

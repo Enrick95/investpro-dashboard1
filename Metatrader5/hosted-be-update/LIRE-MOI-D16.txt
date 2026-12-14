@@ -1,21 +1,67 @@
-CONNECTEUR INVESTPRO D16 - INSTALLE SUR LE PC D'HEBERGEMENT LE 14 DECEMBRE 2026
+CONNECTEUR INVESTPRO D16 - PC D'HEBERGEMENT, 14 DECEMBRE 2026
 
-Panne constatee : du 07/12 21:08 (heure de Paris) au 14/12 17:29, plus aucun compte MT5 heberge n'a ete lu.
-Cause : nouvelle version de MetaTrader 5. Chaque terminal copie depuis un modele en 6316 voulait se mettre a
-jour (fenetre LiveUpdate) puis demandait les droits administrateur (fenetre UAC « Client Terminal AVX2 »,
-MetaQuotes). Personne ne la validait : terminaux bloques, journal arrete, et les fenetres accumulees ont fini
-par saturer la session (ecran noir en RDP).
+Panne constatee : du 07/12 21:08 (heure de Paris) au 14/12 17:29, plus aucun compte MT5 heberge n'a ete lu,
+puis des fenetres UAC « Client Terminal AVX2 » (MetaQuotes) sont revenues en boucle jusqu'a 19:22.
 
-Remise en route le 14/12 :
-- 109 modeles MT5 en 5.0.0.6380 (104 mis a jour par MetaTrader apres une validation d'Enrick, 5 modeles Axi
-  completes par copie des 4 programmes MetaQuotes ; anciens programmes gardes dans
-  %LOCALAPPDATA%\InvestProHosted\modeles-sauvegarde-6316, hors du dossier des modeles).
-- host.py : une ligne apres BASE=... met __COMPAT_LAYER=RunAsInvoker pour l'hebergeur et tout ce qu'il lance.
-  Les terminaux MetaTrader demarrent avec les droits normaux du compte, sans demander l'administrateur.
-  Aucune modification de l'UAC ni de la tache planifiee. Copie de l'ancien fichier : host.py.avant-runasinvoker.
-- Connecteur relance par son lanceur (17:55:15) : 105 processus restes ouverts nettoyes.
+VRAIE CAUSE (trouvee dans les journaux LiveUpdate de MetaTrader, %APPDATA%\MetaQuotes\Terminal\<hash>\temp\logs)
+- MetaTrader 5 se met a jour seul (LiveUpdate, impossible a desactiver d'apres MetaQuotes). Les builds
+  6380/6410 ajoutent un module IA (paquet MT5ONNX64 : goose.exe, onnxruntime.dll, openblas.dll...) installe
+  dans C:\ProgramData\MetaQuotes\ML, un dossier ou le compte ne peut ecrire qu'en administrateur.
+- A chaque demarrage, un terminal qui a une mise a jour en attente lance son programme de mise a jour
+  (liveupdate\terminal64.exe /update), quitte, et ce programme demande les droits administrateur
+  (/updateadmin) : c'est la fenetre « Client Terminal AVX2 ». Sans reponse, le compte reste arrete ; avec
+  « No », l'installation echouait (« failed to open 'goose.exe' [Access is denied. (5)] ») et tout
+  recommencait au demarrage suivant. Le connecteur relancant les terminaux, les fenetres s'empilaient.
+- Le terminal retelecharge ce module meme apres une installation reussie (« new version build 6410 is
+  available ... 'mt5onnx64' downloaded »), donc la boucle ne s'arrete jamais d'elle-meme.
+- Ca revient a chaque nouvelle version de MetaTrader : c'est ce qui coupait le journal « a chaque fois ».
+- Le hash du dossier %APPDATA%\MetaQuotes\Terminal\<hash> d'une instance = MD5 du chemin de l'instance en
+  majuscules, encode en UTF-16LE (verifie sur 3 instances).
 
-Retour arriere : arreter l'hebergeur (le lanceur le relance), remettre host.py.avant-runasinvoker en host.py.
+CORRECTION APPLIQUEE (le connecteur n'a pas ete modifie)
+1. Mises a jour automatiques bloquees pour les terminaux MT5 du connecteur : pour chaque instance MT5
+   (51 dossiers d'instances + 3 comptes « capacity » sans dossier), le dossier
+   %APPDATA%\MetaQuotes\Terminal\<hash>\liveupdate est remplace par un fichier vide en lecture seule du meme
+   nom. MetaTrader ne peut plus y telecharger de mise a jour, donc plus de programme de mise a jour, plus de
+   fenetre UAC, plus d'arret des terminaux. Les anciens dossiers liveupdate sont gardes dans
+   %LOCALAPPDATA%\InvestProHosted\liveupdate-sauvegarde\<hash>\liveupdate.
+2. Droit « Modification » donne au compte Administrator sur C:\ProgramData\MetaQuotes (avec l'accord
+   d'Enrick, via une fenetre UAC validee par lui) : une mise a jour lancee sans les droits admin peut s'y
+   installer. L'UAC reste active pour tout le reste.
+3. Le module IA a ete installe une fois (validation d'Enrick a 18:38) : C:\ProgramData\MetaQuotes\ML.
+4. Essai sans effet : les uninstall.exe des modeles et instances ont ete renommes pendant quelques minutes,
+   puis remis en place (222 fichiers).
+5. La ligne __COMPAT_LAYER=RunAsInvoker ajoutee dans host.py (apres BASE=...) n'empeche PAS ces fenetres :
+   MetaTrader demande l'administrateur explicitement. Elle est sans effet nuisible ; copie de l'ancien
+   fichier : host.py.avant-runasinvoker.
+6. Modeles MT5 en 5.0.0.6410 (anciens programmes 6316 des 5 modeles Axi gardes dans
+   %LOCALAPPDATA%\InvestProHosted\modeles-sauvegarde-6316).
+
+A FAIRE (connecteur)
+- Un NOUVEAU compte MT5 (nouvelle instance) n'a pas encore son blocage : a son premier demarrage MetaTrader
+  peut telecharger une mise a jour et redemander les droits au demarrage suivant. Le connecteur doit creer
+  le blocage lui-meme juste apres la copie du modele (fonction a ajouter dans child()). En attendant,
+  relancer la commande PowerShell ci-dessous apres l'ajout d'un compte.
+- Mettre MetaTrader a jour a la main quand MetaQuotes l'impose (un courtier peut refuser une version trop
+  ancienne) : mettre a jour UN terminal (une fenetre UAC a valider), puis copier ses programmes
+  (terminal64.exe, MetaEditor64.exe, metatester64.exe) dans tous les modeles MT5, puis relancer.
+
+COMMANDE DE BLOCAGE (PowerShell, compte Administrator, sans droits admin)
+$s = Join-Path $env:LOCALAPPDATA 'InvestProHosted'; $q = Join-Path $env:APPDATA 'MetaQuotes\Terminal'
+$md5 = [Security.Cryptography.MD5]::Create(); $bk = Join-Path $s 'liveupdate-sauvegarde'
+Get-ChildItem "$s\instances" -Directory | ? { Test-Path (Join-Path $_.FullName 'terminal64.exe') } | % {
+  $h = -join ($md5.ComputeHash([Text.Encoding]::Unicode.GetBytes($_.FullName.ToUpper())) | % { $_.ToString('X2') })
+  $lu = Join-Path $q "$h\liveupdate"
+  if (Test-Path $lu -PathType Container) { $d = Join-Path $bk $h; New-Item -ItemType Directory $d -Force | Out-Null; Move-Item $lu $d -Force }
+  if (-not (Test-Path $lu)) { New-Item -ItemType File $lu -Force | Out-Null; (Get-Item $lu).Attributes = 'ReadOnly' } }
+
+RETOUR ARRIERE
+- Mises a jour : supprimer les fichiers %APPDATA%\MetaQuotes\Terminal\<hash>\liveupdate (fichiers vides en
+  lecture seule) ; MetaTrader recreera ses dossiers.
+- Droits : icacls "C:\ProgramData\MetaQuotes" /remove Administrator /T (dans une console administrateur).
+
+RESULTAT : connecteur relance a 19:22 avec le blocage ; plus aucune fenetre UAC ; les terminaux MT5 demarrent
+sans « LiveUpdate start » ; premiers envois MT5 acceptes a 19:25 (« ENVOI ACCEPTE MT5 »).
 
 A savoir : 3 comptes restent en « capacity » (plafond de 50 comptes du connecteur pour 53 connexions) ; les
 comptes en « AUTHENTIFICATION REFUSEE » (code -6) ont un mot de passe ou un serveur a corriger sur le site.
