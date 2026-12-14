@@ -5,6 +5,10 @@ import os,sys,json,time,uuid,shutil,subprocess,getpass,urllib.request,urllib.err
 from pathlib import Path
 from datetime import datetime,timezone
 BASE=Path(__file__).resolve().parent
+# MT5 6380+ (« Client Terminal AVX2 ») demande les droits admin a chaque demarrage : fenetre UAC que personne ne
+# valide sur le serveur, terminaux bloques, journal arrete. Lances sans elevation, ils tournent avec les droits
+# normaux du compte, qui suffisent a la lecture du journal. La securite de Windows (UAC) reste inchangee.
+os.environ.setdefault('__COMPAT_LAYER','RunAsInvoker')
 STATE=(Path(os.environ.get('LOCALAPPDATA',str(BASE)))/'InvestProHosted').resolve()
 SITE='https://investprotrading.fr'
 def diagnostic(message):

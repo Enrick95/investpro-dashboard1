@@ -1,0 +1,21 @@
+CONNECTEUR INVESTPRO D16 - INSTALLE SUR LE PC D'HEBERGEMENT LE 14 DECEMBRE 2026
+
+Panne constatee : du 07/12 21:08 (heure de Paris) au 14/12 17:29, plus aucun compte MT5 heberge n'a ete lu.
+Cause : nouvelle version de MetaTrader 5. Chaque terminal copie depuis un modele en 6316 voulait se mettre a
+jour (fenetre LiveUpdate) puis demandait les droits administrateur (fenetre UAC « Client Terminal AVX2 »,
+MetaQuotes). Personne ne la validait : terminaux bloques, journal arrete, et les fenetres accumulees ont fini
+par saturer la session (ecran noir en RDP).
+
+Remise en route le 14/12 :
+- 109 modeles MT5 en 5.0.0.6380 (104 mis a jour par MetaTrader apres une validation d'Enrick, 5 modeles Axi
+  completes par copie des 4 programmes MetaQuotes ; anciens programmes gardes dans
+  %LOCALAPPDATA%\InvestProHosted\modeles-sauvegarde-6316, hors du dossier des modeles).
+- host.py : une ligne apres BASE=... met __COMPAT_LAYER=RunAsInvoker pour l'hebergeur et tout ce qu'il lance.
+  Les terminaux MetaTrader demarrent avec les droits normaux du compte, sans demander l'administrateur.
+  Aucune modification de l'UAC ni de la tache planifiee. Copie de l'ancien fichier : host.py.avant-runasinvoker.
+- Connecteur relance par son lanceur (17:55:15) : 105 processus restes ouverts nettoyes.
+
+Retour arriere : arreter l'hebergeur (le lanceur le relance), remettre host.py.avant-runasinvoker en host.py.
+
+A savoir : 3 comptes restent en « capacity » (plafond de 50 comptes du connecteur pour 53 connexions) ; les
+comptes en « AUTHENTIFICATION REFUSEE » (code -6) ont un mot de passe ou un serveur a corriger sur le site.
