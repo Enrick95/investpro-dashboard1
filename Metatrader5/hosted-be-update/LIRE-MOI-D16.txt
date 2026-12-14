@@ -70,7 +70,12 @@ PLAFOND DE COMPTES (14/12 20:06, demande d'Enrick)
   memoire est chargee a 90 % ou s'il reste moins de 2 Go) ; 8,2 Go libres sur 12 au moment du changement.
 - Le connecteur demarre un terminal toutes les 15 secondes : apres une relance, compter 10 a 15 minutes
   pour que tous les comptes soient repartis.
-- Le blocage des mises a jour a aussi ete cree pour le nouveau compte FTMO ajoute a 19:55.
+- Le blocage des mises a jour a aussi ete cree pour le nouveau compte FTMO ajoute a 19:55 (premier releve
+  envoye a 20:22).
+- 20:20 : une fenetre UAC est revenue pour un compte qui attendait en « capacity » : son dossier liveupdate
+  existait deja (ancienne mise a jour 6316 en reserve) et n'avait pas ete deplace. Corrige a 20:23 par un
+  nouveau passage de la commande de blocage sur toutes les instances (1 dossier deplace, 1 blocage cree).
+  La commande de blocage ci-dessus traite ce cas (elle deplace le dossier s'il existe).
 
 A savoir : les comptes en « AUTHENTIFICATION REFUSEE » (code -6) ont un mot de passe ou un serveur a corriger
 sur le site.
