@@ -38,7 +38,7 @@ Both scoped operations return:
 }
 ```
 
-HTTP 400/409/503 failures are sanitized `{code,error}`. A known provider rejection returns HTTP 200 with operation `failed`; an ambiguous financial result returns operation `uncertain`. No raw upstream error, licence, provider-user UUID or private master identifier is returned. The UI must require `operation.state=confirmed`, `connection.state=active` and fresh observation before showing active copy.
+HTTP 400/409/503 failures are sanitized `{code,error}`. The sole definite pre-intent exception is a PostgreSQL `blueedge_copy_busy` rollback followed by verification that the exact request ledger is absent: HTTP 409 additionally includes `beforeIntent:true,memberId,sourceUserId,requestId`. This handler then terminates without a financial call. The gateway may mark that exact local intent failed and require a new explicit click; an existing intent, timeout, transport failure or merely absent status never carries this marker. A known provider rejection returns HTTP 200 with operation `failed`; an ambiguous financial result returns operation `uncertain`. No raw upstream error, licence, provider-user UUID or private master identifier is returned. The UI must require `operation.state=confirmed`, `connection.state=active` and fresh observation before showing active copy.
 
 ## First connection and source routing
 

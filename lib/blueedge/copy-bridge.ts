@@ -33,6 +33,10 @@ function sql(error:{message?:string}|null){
  const message=messages[error.message??''];if(message)throw new BridgeError(409,(error.message??'').toUpperCase(),message);throw unavailable();
 }
 export class CopyProviderError extends Error {constructor(public readonly code:string,public readonly uncertain:boolean){super(code);}}
+export class CopyBeforeIntentError extends BridgeError {
+ constructor(public readonly memberId:string,public readonly sourceUserId:string,public readonly requestId:string){super(409,'COPY_BUSY','Une autre demande est en cours. Aucune activation n’a été envoyée pour cette demande.');}
+}
+
 
 /** Fixed destination and request format from https://socialtradehub.com/partners/. */
 export async function copyPartnerCall(endpoint:string,user:string,payload:Obj,deadline:number):Promise<ProviderStatus>{
@@ -137,7 +141,15 @@ export class CopyBridge{
   const master=(await this.catalog(db)).find(m=>m.id===input.masterId);if(!master)throw new BridgeError(409,'MASTER_UNAVAILABLE','Ce compte maître n’est plus disponible.');
   await this.identity(db,member,source);
   const fingerprint=createHmac('sha256',Buffer.from(process.env.BLUEEDGE_BRIDGE_SECRET!,'hex')).update('blueedge:copy:activate:v1\n').update(JSON.stringify([member,source,input.requestId,input.masterId,input.platform,input.login,input.server,input.password,input.lots])).digest('hex');
-  const begin=await db.rpc('blueedge_copy_begin',{p_member:member,p_source:source,p_request:input.requestId,p_fingerprint:fingerprint,p_master:input.masterId,p_lots:input.lots,p_platform:input.platform,p_login:input.login,p_server:input.server,p_token:randomUUID()});sql(begin.error);
+  const begin=await db.rpc('blueedge_copy_begin',{p_member:member,p_source:source,p_request:input.requestId,p_fingerprint:fingerprint,p_master:input.masterId,p_lots:input.lots,p_platform:input.platform,p_login:input.login,p_server:input.server,p_token:randomUUID()});
+  if(begin.error?.message==='blueedge_copy_busy'){
+   // This exact SQL exception rolls back begin before any provider mutation.
+   // Never attach this proof to transport errors, timeouts, an existing intent
+   // (including a continuation), or a merely absent status response.
+   const prior=await db.from('blueedge_copy_operations').select('request_id').eq('member_id',member).eq('request_id',input.requestId).maybeSingle();
+   sql(prior.error);if(!prior.data)throw new CopyBeforeIntentError(member,source,input.requestId);
+  }
+  sql(begin.error);
   let s=this.snapshot(begin.data,member,source);if(begin.data.execute!==true)return this.dto(member,source,s);
   let retainLease=false,attempted=false;
   try{

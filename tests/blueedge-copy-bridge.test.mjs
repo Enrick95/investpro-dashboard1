@@ -107,3 +107,20 @@ test('legacy status without lotMode remains readable but never proves fixed-mode
  const flow=fixture({provider(endpoint){if(endpoint==='get-user-status')return status();if(endpoint==='connect-customer-copier')return status(true);return value;}});
  const result=await flow.bridge.handle(input);assert.equal(result.operation.state,'review_required');assert.equal(result.connection.state,'review_required');
 });
+
+
+test('only a definite rolled-back busy with no ledger grants before-intent proof; transport errors and existing intents do not',async()=>{
+ const busy=fixture();const original=busy.db.rpc;busy.db.rpc=async(name,p)=>name==='blueedge_copy_begin'?{data:null,error:{message:'blueedge_copy_busy'}}:original(name,p);
+ await assert.rejects(busy.bridge.handle(input),e=>e instanceof busy.CopyBeforeIntentError&&e.memberId===member&&e.sourceUserId===source&&e.requestId===requestId);assert.equal(busy.state.calls.length,0);
+ const ambiguous=fixture();const previous=ambiguous.db.rpc;ambiguous.db.rpc=async(name,p)=>{if(name==='blueedge_copy_begin')throw Error('HTTP response lost');return previous(name,p);};
+ await assert.rejects(ambiguous.bridge.handle(input),e=>!(e instanceof ambiguous.CopyBeforeIntentError));assert.equal(ambiguous.state.calls.length,0);
+ const existing=fixture();await existing.bridge.handle(input);existing.state.ops[0].state='connected';const existingRpc=existing.db.rpc;
+ existing.db.rpc=async(name,p)=>name==='blueedge_copy_begin'?{data:null,error:{message:'blueedge_copy_busy'}}:existingRpc(name,p);
+ await assert.rejects(existing.bridge.handle(input),e=>!(e instanceof existing.CopyBeforeIntentError)&&e.code==='BLUEEDGE_COPY_BUSY');assert.equal(existing.state.calls.length,3);
+});
+
+test('a ledger appearing during the busy proof read prevents absence confirmation',async()=>{
+ const f=fixture();const original=f.db.rpc;
+ f.db.rpc=async(name,p)=>{if(name!=='blueedge_copy_begin')return original(name,p);await original(name,p);return {data:null,error:{message:'blueedge_copy_busy'}};};
+ await assert.rejects(f.bridge.handle(input),e=>!(e instanceof f.CopyBeforeIntentError));assert.equal(f.state.calls.length,0);
+});
