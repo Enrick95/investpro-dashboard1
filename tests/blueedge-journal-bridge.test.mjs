@@ -61,7 +61,7 @@ function fixture(options={}){
   return {data:{hostedId:hosted,replayed:false},error:null};
  }};
  const env={BLUEEDGE_BRIDGE_SECRET:secret,METASYNC_HOSTED_ENCRYPTION_KEY:'34'.repeat(32),METASYNC_HOSTED_WORKER_TOKEN:'56'.repeat(32),NEXT_PUBLIC_SUPABASE_URL:'https://abcdefghijklmnopqrst.supabase.co',SUPABASE_SERVICE_ROLE_KEY:'server-test-key',...options.env};
- const implementation=compile('lib/blueedge/journal-bridge.ts',{'node:crypto':crypto,'@supabase/supabase-js':{createClient:()=>db},'@/lib/metasync/hosted':{awaitingInstall:()=>false,seal:()=> 'sealed'},'@/lib/metasync/server-catalog':{serverCatalog:async()=>[broker]},'@/lib/metasync/hosted-freshness':{HOSTED_SYNC_STALE_MS:900000}},env);
+ const implementation=compile('lib/blueedge/journal-bridge.ts',{'node:crypto':crypto,'@supabase/supabase-js':{createClient:()=>db},'@/lib/metasync/hosted':{awaitingInstall:()=>false,seal:()=> 'sealed'},'@/lib/metasync/server-catalog':{serverCatalog:async()=>options.catalog??[broker]},'@/lib/metasync/hosted-freshness':{HOSTED_SYNC_STALE_MS:900000}},env);
  const bridge=new implementation.JournalBridge();
  const route=compile('app/api/blueedge/journal/route.ts',{'@/lib/blueedge/journal-bridge':implementation},env);
  return {state,bridge,...implementation,route};
@@ -135,4 +135,32 @@ test('route never exposes unexpected exception details',async()=>{
  const f=fixture();f.bridge.handle=()=>{throw Error('private password');};
  const route=compile('app/api/blueedge/journal/route.ts',{'@/lib/blueedge/journal-bridge':{...f,JournalBridge:class{async handle(){throw Error('private password');}}}},{});
  const response=await route.POST(request({action:'catalog'}));assert.equal(response.status,503);assert(!JSON.stringify(await response.json()).includes('private password'));
+});
+
+
+test('catalog collapses identical IDs, excludes conflicting IDs and connect uses the exact same catalogue',async()=>{
+ const duplicate={...broker,label:'Broker display alias'};
+ const conflict={id:'fallback-mt5-pu-prime-10',label:'PU Prime',platform:'MT5',server:'PUPrime-Live 2'};
+ const rows=[broker,duplicate,conflict,{...conflict,server:'PUPrime-Live 10'}];
+ const f=fixture({catalog:rows});
+ const result=await f.bridge.handle({action:'catalog'});
+ assert.deepEqual(plain(result.brokers).map(x=>x.id),[broker.id]);
+ await assert.rejects(f.bridge.handle({...input,brokerId:conflict.id}),e=>e.status===400);
+ assert.equal(f.state.creates.length,0);assert.equal(f.state.calls.length,0);
+ await f.bridge.handle(input);
+ const call=f.state.calls.find(x=>x.name==='blueedge_journal_connect');
+ assert.equal(call.p.p_broker,broker.id);assert.equal(call.p.p_server,broker.server);
+ const reverse=fixture({catalog:[...rows].reverse()});
+ assert.deepEqual(plain((await reverse.bridge.handle({action:'catalog'})).brokers).map(x=>x.id),[broker.id]);
+ const platform=fixture({catalog:[broker,{...broker,platform:'MT4'}]});
+ assert.equal((await platform.bridge.handle({action:'catalog'})).brokers.length,0);
+});
+
+test('ready installation requires exact template ID, platform and server; no implicit special-case green status',async()=>{
+ for(const [templates,pending] of [[[],true],[[broker],false],[[{...broker,server:'Wrong-Server'}],true],[[{...broker,platform:'MT4'}],true],[[broker,{...broker,server:'Wrong-Server'}],true],[[broker,{...broker}],false]]){
+  const f=fixture({env:{METASYNC_HOSTED_BROKERS:JSON.stringify(templates)}});
+  assert.equal((await f.bridge.handle({action:'catalog'})).brokers[0].pending,pending);
+ }
+ const f=fixture({env:{METASYNC_HOSTED_BROKERS:'broken'}});
+ assert.equal(f.bridgeBrokerPending({id:'bullwaves-mt5-live',label:'Bullwaves',platform:'MT5',server:'BullWaves-LIVE'}),true);
 });

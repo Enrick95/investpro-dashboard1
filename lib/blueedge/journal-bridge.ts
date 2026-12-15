@@ -1,6 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { awaitingInstall, seal, type Broker } from '@/lib/metasync/hosted';
+import { seal, type Broker } from '@/lib/metasync/hosted';
 import { serverCatalog } from '@/lib/metasync/server-catalog';
 import { HOSTED_SYNC_STALE_MS } from '@/lib/metasync/hosted-freshness';
 
@@ -80,8 +80,32 @@ function sqlError(error:{message?:string}|null) {
   throw unavailable();
 }
 
+/** Keep worker template IDs unchanged. Ambiguous IDs must never select an arbitrary server. */
+export function canonicalBrokerCatalog(rows:Broker[]):Broker[] {
+  const kept=new Map<string,Broker>(),conflicts=new Set<string>();
+  for(const row of rows) {
+    if(!row||!text(row.id,60)||!(/^[a-z0-9-]+$/.test(row.id))||!text(row.label,180)||!text(row.server,120)
+      ||!['MT4','MT5'].includes(row.platform)||row.server!==row.server.trim())throw unavailable();
+    const previous=kept.get(row.id);
+    if(previous&&(previous.platform!==row.platform||previous.server!==row.server))conflicts.add(row.id);
+    else if(!previous)kept.set(row.id,{...row});
+  }
+  return [...kept.values()].filter(row=>!conflicts.has(row.id));
+}
+
+/** An ID alone is not proof of installation: it must identify this exact server/platform. */
+export function bridgeBrokerPending(broker:Broker):boolean {
+  let configured:unknown;
+  try { configured=JSON.parse(process.env.METASYNC_HOSTED_BROKERS??'[]'); } catch { return true; }
+  if(!Array.isArray(configured))return true;
+  const matching=configured.filter(row=>record(row)&&row.id===broker.id);
+  return !matching.length||matching.some(row=>row.platform!==broker.platform||row.server!==broker.server);
+}
+
 export class JournalBridge {
-  constructor(private readonly deps:Dependencies={db:bridgeDatabase,catalog:serverCatalog,seal,pending:awaitingInstall}) {}
+  constructor(private readonly deps:Dependencies={db:bridgeDatabase,catalog:serverCatalog,seal,pending:bridgeBrokerPending}) {}
+
+  private async catalog():Promise<Broker[]> { return canonicalBrokerCatalog(await this.deps.catalog()); }
 
   private async mapping(db:SupabaseClient,memberId:string,sourceUserId:string):Promise<Mapping|null> {
     const {data,error}=await db.from('blueedge_journal_members').select('member_id,source_user_id,identity_proof,identity_ready,hosted_id,connection_id,account_id,last_request_id').eq('member_id',memberId).eq('source_user_id',sourceUserId).maybeSingle();
@@ -137,7 +161,7 @@ export class JournalBridge {
   async handle(input:RecordValue):Promise<RecordValue> {
     if(input.action==='catalog') {
       exact(input,['action']);
-      const brokers=(await this.deps.catalog()).map(b=>({id:b.id,label:b.label,platform:b.platform,server:b.server,pending:this.deps.pending(b)}));
+      const brokers=(await this.catalog()).map(b=>({id:b.id,label:b.label,platform:b.platform,server:b.server,pending:this.deps.pending(b)}));
       return {configured:true,brokers};
     }
     const {memberId,sourceUserId}=scope(input);const db=this.deps.db();
@@ -148,7 +172,7 @@ export class JournalBridge {
         ||!['real','demo','prop'].includes(String(input.accountType))||input.syncConsent!==true||!['investor','trading'].includes(String(input.credentialMode))
         ||(input.credentialMode==='trading'&&input.tradingPasswordConsent!==true)
         ||(input.credentialMode==='investor'&&input.tradingPasswordConsent!==undefined&&input.tradingPasswordConsent!==false))invalid();
-      const broker=(await this.deps.catalog()).find(b=>b.id===input.brokerId);
+      const broker=(await this.catalog()).find(b=>b.id===input.brokerId);
       if(!broker||(broker.platform==='MT4'&&Number(input.login)>2147483647))invalid();
       if(!/^[a-f0-9]{64}$/.test(process.env.METASYNC_HOSTED_ENCRYPTION_KEY??'')||!/^[a-f0-9]{64}$/.test(process.env.METASYNC_HOSTED_WORKER_TOKEN??''))throw unavailable();
       const secret=configuredSecret();if(!secret)throw unavailable();
