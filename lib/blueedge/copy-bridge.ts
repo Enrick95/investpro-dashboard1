@@ -42,7 +42,8 @@ export class CopyBeforeIntentError extends BridgeError {
 
 /** Fixed destination and request format from https://socialtradehub.com/partners/. */
 export async function copyPartnerCall(endpoint:string,user:string,payload:Obj,deadline:number):Promise<ProviderStatus>{
- if(!['get-user-status','connect-customer-copier','join-master-account'].includes(endpoint)||!UUID.test(user)||!configured())throw new CopyProviderError('NOT_CONFIGURED',false);
+ if(endpoint==='set-paused'&&(payload.Paused!==true||Object.keys(payload).length!==1))throw new CopyProviderError('NOT_CONFIGURED',false);
+ if(!['get-user-status','connect-customer-copier','join-master-account','set-paused'].includes(endpoint)||!UUID.test(user)||!configured())throw new CopyProviderError('NOT_CONFIGURED',false);
  const timeout=Math.min(endpoint==='get-user-status'?10000:endpoint==='connect-customer-copier'?45000:30000,deadline-Date.now());
  if(timeout<1000)throw new CopyProviderError('DEADLINE',false);
  try{
@@ -104,7 +105,7 @@ export class CopyBridge{
     // belongs to the licence and is also returned for disconnected receivers.
     verdict=!live.connected&&!live.masters.length?'reference_offline':!matches.length?(byName.length?'id_mismatch':'source_absent'):
       (matches.length!==1||byName.length!==1||byName[0]!==matches[0])?'name_mismatch':
-       live.masters.length!==1?'multiple_sources':'verified';
+       'verified';
    }
    const result=await db.from('blueedge_copy_masters').update({verified_at:new Date().toISOString(),verification:verdict})
     .eq('id',entry.id).eq('enabled',true).eq('owner_id',entry.owner_id).eq('provider_master_id',entry.provider_master_id).eq('direct_name',entry.direct_name);
@@ -128,6 +129,24 @@ export class CopyBridge{
   return 'SOURCE_VERIFIED';
  }
  private async checkInitial(db:SupabaseClient,master:Master,before:ProviderStatus,deadline:number){
+  // The documented masterAccountsList is the whole licence, not a list of
+  // subscriptions. A native source has separate operator and live proofs.
+  // Never pick the first master, infer consent, or replace a prior subscription.
+  if(master.id.startsWith('direct-')){
+   const record=await db.from('blueedge_copy_masters').select('direct_name,verification,verified_at')
+    .eq('id',master.id).eq('provider_master_id',master.provider_master_id).eq('enabled',true).maybeSingle();
+   sql(record.error);
+   const v=record.data;
+   if(!v||v.verification!=='verified'||!text(v.direct_name,100)||!(Date.parse(v.verified_at)>Date.now()-600000))return 'INITIAL_ROUTING_UNCONFIRMED';
+   const approved=await this.catalog(db);
+   if(approved.length!==1||approved[0].id!==master.id||approved[0].provider_master_id!==master.provider_master_id)return 'INITIAL_ROUTING_UNCONFIRMED';
+   if(before.connected||before.paused||before.masters.some(m=>m.subscribed))return 'EXISTING_PROVIDER_IDENTITY';
+   if(before.masters.length){
+    const hits=before.masters.filter(m=>m.name?.trim().toLowerCase()===v.direct_name.trim().toLowerCase());
+    if(hits.length!==1||hits[0].id!==master.provider_master_id)return 'MASTER_NOT_VISIBLE';
+   }
+   return 'SOURCE_VERIFIED';
+  }
   if(before.masters.length===0)return this.firstSource(db,master,deadline);
   if(!before.masters.some(m=>m.id===master.provider_master_id))return 'MASTER_NOT_VISIBLE';
   return before.masters.length===1?'SOURCE_VERIFIED':'INITIAL_ROUTING_UNCONFIRMED';
@@ -153,6 +172,14 @@ export class CopyBridge{
  }
  private matches(status:ProviderStatus,op:Operation){const m=status.masters.find(m=>m.id===op.provider_master_id);return status.connected&&!status.paused&&!!m?.subscribed&&m.mode==='fixed'&&Math.abs(m.lots-Number(op.lots))<1e-10&&!status.masters.some(x=>x.id!==op.provider_master_id&&x.subscribed);}
  private unexpected(status:ProviderStatus,op:Operation){return status.masters.some(x=>x.id!==op.provider_master_id&&x.subscribed);}
+ // A fresh receiver must never be reported as following an unexpected source.
+ // Attempt a protective pause only for this newly provisioned identity. Never
+ // touch an existing receiver, perform a disconnect or retry a mutation here.
+ private async protectFresh(s:Snapshot,current:ProviderStatus,deadline:number){
+  if(!s.operation.needs_connect||!current.connected||current.paused||!this.unexpected(current,s.operation))return current;
+  try{return await this.deps.provider('set-paused',s.link.provider_user_id,{Paused:true},deadline);}
+  catch{return current;}
+ }
  private async transition(db:SupabaseClient,s:Snapshot,state:string,code='',observation:Observation|null=null){
   const result=await db.rpc('blueedge_copy_transition',{p_member:s.link.member_id,p_source:s.link.source_user_id,p_request:s.operation.request_id,p_token:s.operation.lease_token,p_expected:s.operation.state,p_state:state,p_code:code,p_observation:observation});sql(result.error);
   return this.snapshot(result.data,s.link.member_id,s.link.source_user_id);
@@ -228,8 +255,8 @@ export class CopyBridge{
     s=await this.transition(db,s,'review_required','UNEXPECTED_SUBSCRIPTION',this.observation(before,s.operation));retainLease=true;return this.dto(member,source,s,before);
    }
    if(s.operation.needs_connect){
-    // connect starts the copier before join. Only one available source makes
-    // its initial routing unambiguous; never invent an undocumented pause flag.
+    // Never connect a receiver already in use. Bind the only authorized source
+    // using the documented complete subscription list; inspect both responses.
     if(before.connected||before.masters.some(m=>m.subscribed)){s=await this.transition(db,s,'review_required','EXISTING_PROVIDER_IDENTITY',this.observation(before,s.operation));retainLease=true;return this.dto(member,source,s,before);}
     if(before.paused){s=await this.transition(db,s,'failed','CONNECTION_UNAVAILABLE',this.observation(before,s.operation));return this.dto(member,source,s,before);}
     const verified=await this.checkInitial(db,master,before,deadline);
@@ -240,7 +267,8 @@ export class CopyBridge{
     s=await this.transition(db,s,'connecting');attempted=true;
     const connected=await this.deps.provider('connect-customer-copier',s.link.provider_user_id,{MetatraderLogin:Number(input.login),MetatraderPassword:input.password,MetatraderServer:input.server,IsMT4:input.platform==='MT4',Lots:input.lots,LotMode:'fixed'},deadline);
     if(!connected.connected||connected.paused||this.unexpected(connected,s.operation)||!connected.masters.some(m=>m.id===master.provider_master_id)){
-     s=await this.transition(db,s,'review_required','CONNECTION_UNCONFIRMED',this.observation(connected,s.operation));retainLease=true;return this.dto(member,source,s,connected);
+     const checked=await this.protectFresh(s,connected,deadline);
+     s=await this.transition(db,s,'review_required',this.unexpected(connected,s.operation)?(checked.paused?'FOREIGN_PAUSED':'FOREIGN_REVIEW'):'CONNECTION_UNCONFIRMED',this.observation(checked,s.operation));retainLease=true;return this.dto(member,source,s,checked);
     }
     s=await this.transition(db,s,'connected','',this.observation(connected,s.operation));attempted=false;
    }else if(!before.connected||before.paused){
@@ -253,7 +281,8 @@ export class CopyBridge{
    s=await this.transition(db,s,'subscribing');attempted=true;
    const joined=await this.deps.provider('join-master-account',s.link.provider_user_id,{MasterAccounts:[{id:master.provider_master_id,lots:input.lots,lotMode:'fixed'}]},deadline);
    if(!this.matches(joined,s.operation)){
-    s=await this.transition(db,s,'review_required','SUBSCRIPTION_UNCONFIRMED',this.observation(joined,s.operation));retainLease=true;return this.dto(member,source,s,joined);
+    const checked=await this.protectFresh(s,joined,deadline);
+    s=await this.transition(db,s,'review_required',this.unexpected(joined,s.operation)?(checked.paused?'FOREIGN_PAUSED':'FOREIGN_REVIEW'):'SUBSCRIPTION_UNCONFIRMED',this.observation(checked,s.operation));retainLease=true;return this.dto(member,source,s,checked);
    }
    s=await this.transition(db,s,'confirmed','',this.observation(joined,s.operation));return this.dto(member,source,s,joined);
   }catch(error){
