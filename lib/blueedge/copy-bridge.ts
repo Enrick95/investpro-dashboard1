@@ -79,6 +79,30 @@ export class CopyBridge{
   if(!Array.isArray(result.data)||result.data.length>50)throw unavailable();const seen=new Set();
   return result.data.map((m:unknown)=>{if(!obj(m)||!text(m.id,60)||!text(m.label,120)||!text(m.provider_master_id,200)||seen.has(m.id))throw unavailable();seen.add(m.id);return m as Master;});
  }
+ // The provider may return an empty catalogue for a brand new receiver.
+ // Cross-check only the approved owner's connected receiver, never another
+ // customer's accounts. No subscription or credential is sent by this probe.
+ private async firstSource(db:SupabaseClient,master:Master,deadline:number):Promise<string>{
+  const approved=await this.catalog(db);
+  if(approved.length!==1||approved[0].id!==master.id||approved[0].provider_master_id!==master.provider_master_id)return 'INITIAL_ROUTING_UNCONFIRMED';
+  const owner=await db.from('blueedge_copy_masters').select('owner_id').eq('id',master.id).eq('provider_master_id',master.provider_master_id).eq('enabled',true).maybeSingle();
+  sql(owner.error);
+  if(!owner.data||!UUID.test(owner.data.owner_id))return 'NO_REFERENCE';
+  const reference=await db.from('copier_receivers').select('provider_user_id').eq('user_id',owner.data.owner_id).eq('status','connected')
+   .order('last_connected_at',{ascending:false,nullsFirst:false}).limit(1).maybeSingle();
+  sql(reference.error);
+  if(!reference.data||!UUID.test(reference.data.provider_user_id))return 'NO_REFERENCE';
+  const status=await this.deps.provider('get-user-status',reference.data.provider_user_id,{},deadline);
+  if(!status.connected)return 'REFERENCE_OFFLINE';
+  if(!status.masters.some(m=>m.id===master.provider_master_id))return 'MASTER_NOT_VISIBLE';
+  if(status.masters.length!==1)return 'INITIAL_ROUTING_UNCONFIRMED';
+  return 'SOURCE_VERIFIED';
+ }
+ private async checkInitial(db:SupabaseClient,master:Master,before:ProviderStatus,deadline:number){
+  if(before.masters.length===0)return this.firstSource(db,master,deadline);
+  if(!before.masters.some(m=>m.id===master.provider_master_id))return 'MASTER_NOT_VISIBLE';
+  return before.masters.length===1?'SOURCE_VERIFIED':'INITIAL_ROUTING_UNCONFIRMED';
+ }
  private snapshot(value:unknown,member:string,source:string):Snapshot{
   if(!obj(value)||!obj(value.link)||!obj(value.operation))throw unavailable();const l=value.link,o=value.operation;
   if(l.member_id!==member||l.source_user_id!==source||o.member_id!==member||l.last_request_id!==o.request_id
@@ -125,6 +149,23 @@ export class CopyBridge{
    const live=await this.deps.provider('get-user-status',s.link.provider_user_id,{},deadline);
    const current=await this.read(db,member,source);if(!current||current.operation.request_id!==s.operation.request_id||current.link.provider_user_id!==s.link.provider_user_id)throw new BridgeError(409,'REQUEST_CHANGED','La demande courante a changé.');s=current;
    const allowed=(await this.catalog(db)).some(m=>m.id===s!.operation.master_id&&m.provider_master_id===s!.operation.provider_master_id);
+   // Earlier versions quarantined a missing source as a foreign subscription
+   // before any connect call. Reconcile only that precise preflight failure.
+   // Terminal failure releases no trade: a new activation needs fresh consent.
+   if(allowed&&s.operation.state==='review_required'&&s.operation.error_code==='UNEXPECTED_SUBSCRIPTION'
+      &&s.operation.needs_connect&&!s.link.connected&&s.operation.observation?.isConnected===false
+      &&s.operation.observation.subscribed===false&&s.operation.observation.lots===null
+      &&!live.connected&&!live.paused&&!live.masters.some(m=>m.subscribed)){
+    const probe=await this.checkInitial(db,{id:s.operation.master_id,provider_master_id:s.operation.provider_master_id,label:''},live,deadline);
+    const code=probe==='SOURCE_VERIFIED'?'PREFLIGHT_RETRY':probe;
+    const updated=await db.from('blueedge_copy_operations').update({state:'failed',error_code:code,updated_at:new Date().toISOString()})
+     .eq('member_id',member).eq('request_id',s.operation.request_id).eq('lease_token',s.operation.lease_token)
+     .eq('state','review_required').eq('error_code','UNEXPECTED_SUBSCRIPTION').eq('needs_connect',true).select('request_id');
+    sql(updated.error);
+    const checked=await this.read(db,member,source);
+    if(!checked||checked.operation.request_id!==s.operation.request_id)throw unavailable();
+    return this.dto(member,source,checked,live,allowed);
+   }
    if(['prepared','connecting','subscribing','uncertain'].includes(s.operation.state)&&Date.now()>=Date.parse(s.operation.reconcile_after)){
     let next='review_required',code='RESULT_UNCONFIRMED';
     if(allowed&&!this.unexpected(live,s.operation)&&this.matches(live,s.operation)){next='confirmed';code='';}
@@ -154,19 +195,22 @@ export class CopyBridge{
   let retainLease=false,attempted=false;
   try{
    const before=await this.deps.provider('get-user-status',s.link.provider_user_id,{},deadline);
-   if(this.unexpected(before,s.operation)||!before.masters.some(m=>m.id===master.provider_master_id)){
+   if(this.unexpected(before,s.operation)||(!s.operation.needs_connect&&!before.masters.some(m=>m.id===master.provider_master_id))){
     s=await this.transition(db,s,'review_required','UNEXPECTED_SUBSCRIPTION',this.observation(before,s.operation));retainLease=true;return this.dto(member,source,s,before);
    }
    if(s.operation.needs_connect){
     // connect starts the copier before join. Only one available source makes
     // its initial routing unambiguous; never invent an undocumented pause flag.
     if(before.connected||before.masters.some(m=>m.subscribed)){s=await this.transition(db,s,'review_required','EXISTING_PROVIDER_IDENTITY',this.observation(before,s.operation));retainLease=true;return this.dto(member,source,s,before);}
-    if(before.masters.length!==1){
-     s=await this.transition(db,s,'failed','INITIAL_ROUTING_UNCONFIRMED',this.observation(before,s.operation));return this.dto(member,source,s,before);
+    if(before.paused){s=await this.transition(db,s,'failed','CONNECTION_UNAVAILABLE',this.observation(before,s.operation));return this.dto(member,source,s,before);}
+    const verified=await this.checkInitial(db,master,before,deadline);
+    if(verified!=='SOURCE_VERIFIED'){
+     s=await this.transition(db,s,'failed',verified,this.observation(before,s.operation));return this.dto(member,source,s,before);
     }
+    if(!(await this.catalog(db)).some(m=>m.id===master.id&&m.provider_master_id===master.provider_master_id))throw unavailable();
     s=await this.transition(db,s,'connecting');attempted=true;
     const connected=await this.deps.provider('connect-customer-copier',s.link.provider_user_id,{MetatraderLogin:Number(input.login),MetatraderPassword:input.password,MetatraderServer:input.server,IsMT4:input.platform==='MT4',Lots:input.lots,LotMode:'fixed'},deadline);
-    if(!connected.connected||connected.paused||this.unexpected(connected,s.operation)){
+    if(!connected.connected||connected.paused||this.unexpected(connected,s.operation)||!connected.masters.some(m=>m.id===master.provider_master_id)){
      s=await this.transition(db,s,'review_required','CONNECTION_UNCONFIRMED',this.observation(connected,s.operation));retainLease=true;return this.dto(member,source,s,connected);
     }
     s=await this.transition(db,s,'connected','',this.observation(connected,s.operation));attempted=false;
