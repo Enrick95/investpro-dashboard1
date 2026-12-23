@@ -172,3 +172,13 @@ test('operator source probe is read only at the partner and verifies both name a
   assert.equal(f.state.calls.length,1);
  }
 });
+
+test('receiver availability and operator source availability are independent; the check never connects',async()=>{
+ for(const [masters,expected] of [[[],'reference_offline'],[[{id:'APPROVED',name:'Source',subscribed:false}],'verified'],[[{id:'APPROVED',name:'Source'},{id:'x',name:'y'}],'multiple_sources']]){
+  const direct={...master,enabled:true,owner_id:proof,direct_name:'Source'};
+  const f=fixture({direct,reference:true,provider:async()=>status(false,false,{masters})});
+  await f.bridge.handle({action:'catalog'});
+  assert.equal(direct.verification,expected);
+  assert.deepEqual(f.state.calls.map(c=>c.endpoint),['get-user-status']);
+ }
+});

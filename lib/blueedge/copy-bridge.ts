@@ -100,7 +100,9 @@ export class CopyBridge{
     const live=await this.deps.provider('get-user-status',ref.data.provider_user_id,{},Date.now()+8500);
     const matches=live.masters.filter(m=>m.id===entry.provider_master_id);
     const byName=live.masters.filter(m=>m.name?.trim().toLowerCase()===entry.direct_name.trim().toLowerCase());
-    verdict=!live.connected?'reference_offline':!matches.length?(byName.length?'id_mismatch':'source_absent'):
+    // Connection is a property of the reference receiver. The source catalogue
+    // belongs to the licence and is also returned for disconnected receivers.
+    verdict=!live.connected&&!live.masters.length?'reference_offline':!matches.length?(byName.length?'id_mismatch':'source_absent'):
       (matches.length!==1||byName.length!==1||byName[0]!==matches[0])?'name_mismatch':
        live.masters.length!==1?'multiple_sources':'verified';
    }
@@ -160,7 +162,7 @@ export class CopyBridge{
   const op=s.operation,observed=live?this.observation(live,op):op.observation;
   const unresolved=['prepared','connecting','subscribing','uncertain'].includes(op.state);
   const active=op.state==='confirmed'&&!!observed?.isConnected&&!observed.isPaused&&observed.subscribed&&observed.lotMode==='fixed'&&Math.abs(Number(observed.lots)-Number(op.lots))<1e-10&&(!live||!this.unexpected(live,op));
-  const state=!masterAllowed||live&&this.unexpected(live,op)?'review_required':unresolved?'uncertain':op.state==='review_required'?'review_required':op.state==='failed'?'failed':active?'active':observed?.isPaused?'paused':observed?.isConnected?'connected':'not_connected';
+  const state=op.state==='failed'&&op.needs_connect&&!observed?.isConnected&&!observed?.subscribed&&!observed?.isPaused&&!live?.masters.some(x=>x.subscribed)?'failed':!masterAllowed||live&&this.unexpected(live,op)?'review_required':unresolved?'uncertain':op.state==='review_required'?'review_required':op.state==='failed'?'failed':active?'active':observed?.isPaused?'paused':observed?.isConnected?'connected':'not_connected';
   return {memberId:member,sourceUserId:source,connection:{requestId:op.request_id,masterId:op.master_id,platform:s.link.platform,login:s.link.login,server:s.link.server,state,lots:Number(op.lots),isConnected:observed?.isConnected??false,isPaused:observed?.isPaused??false,observedAt:observed?.observedAt??null,reconcileAfter:unresolved?op.reconcile_after:null},
    operation:{requestId:op.request_id,state:op.state,canContinue:masterAllowed&&op.state==='connected'&&observed?.isConnected===true&&!observed.isPaused&&(!live||!this.unexpected(live,op)),errorCode:op.error_code||null}};
  }
