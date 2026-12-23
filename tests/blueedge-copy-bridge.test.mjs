@@ -17,9 +17,9 @@ function fixture(options={}){
  const state={links:[],ops:[],calls:[],rpc:[],masters:[master],creates:[],releases:0};
  class Query{
   constructor(table){this.table=table;this.filters=[];}
-  select(){return this;}eq(k,v){this.filters.push([k,v]);return this;}update(value){this.patch=value;return this;}
-  execute(){let rows=this.table==='blueedge_journal_members'?[{member_id:member,source_user_id:source,identity_proof:proof}]:this.table==='blueedge_copy_links'?state.links:this.table==='blueedge_copy_operations'?state.ops:this.table==='copier_receivers'?state.links.map(l=>({id:l.receiver_id,user_id:l.source_user_id,...l})):[];
-   rows=rows.filter(r=>this.filters.every(([k,v])=>r[k]===v));return {data:plain(rows),error:null};}
+  order(){return this;}limit(){return this;}select(){return this;}eq(k,v){this.filters.push([k,v]);return this;}update(value){this.patch=value;return this;}
+  execute(){let rows=this.table==='blueedge_copy_masters'?[{...master,enabled:true,owner_id:proof}]:this.table==='blueedge_journal_members'?[{member_id:member,source_user_id:source,identity_proof:proof}]:this.table==='blueedge_copy_links'?state.links:this.table==='blueedge_copy_operations'?state.ops:this.table==='copier_receivers'?[...state.links.map(l=>({id:l.receiver_id,user_id:l.source_user_id,...l})),...(options.reference?[{user_id:proof,status:'connected',provider_user_id:receiver}]:[])]:[];
+   rows=rows.filter(r=>this.filters.every(([k,v])=>r[k]===v));if(this.patch&&this.table==='blueedge_copy_operations')for(const row of rows)Object.assign(row,this.patch);return {data:plain(rows),error:null};}
   async maybeSingle(){const r=this.execute();return {...r,data:r.data[0]??null};}then(a,b){return Promise.resolve(this.execute()).then(a,b);}
  }
  const db={from:t=>new Query(t),auth:{admin:{async getUserById(id){return {data:{user:{id,email:'blueedge-'+member+'@members.fxblueedge.invalid',email_confirmed_at:null,banned_until:'2126-01-01T00:00:00Z',app_metadata:{source:'blueedge_bridge',blueedge_member_id:member,blueedge_identity_proof:proof}}},error:null};},async createUser(x){state.creates.push(x);throw Error('UNEXPECTED_AUTH_CREATE');}}},async rpc(name,p){state.rpc.push({name,p});
@@ -123,4 +123,33 @@ test('a ledger appearing during the busy proof read prevents absence confirmatio
  const f=fixture();const original=f.db.rpc;
  f.db.rpc=async(name,p)=>{if(name!=='blueedge_copy_begin')return original(name,p);await original(name,p);return {data:null,error:{message:'blueedge_copy_busy'}};};
  await assert.rejects(f.bridge.handle(input),e=>!(e instanceof f.CopyBeforeIntentError));assert.equal(f.state.calls.length,0);
+});
+
+test('empty first catalogue requires independent owner proof, then connects only on explicit activation',async()=>{
+ const initial=status(false,false,{masters:[]});
+ const f=fixture({reference:true,provider:(endpoint,id)=>endpoint==='get-user-status'?(id===receiver?status(true,true):initial):status(true,endpoint==='join-master-account')});
+ const result=await f.bridge.handle(input);
+ assert.equal(result.connection.state,'active');
+ assert.deepEqual(f.state.calls.map(c=>[c.endpoint,c.id]),[['get-user-status',provider],['get-user-status',receiver],['connect-customer-copier',provider],['join-master-account',provider]]);
+});
+test('absent, foreign, offline or ambiguous reference never causes a connect or join',async()=>{
+ const empty=status(false,false,{masters:[]});
+ for(const ref of [null,status(false),status(true,false,{masters:[{id:'OTHER',subscribed:false}]}),status(true,false,{masters:[...status().masters,{id:'OTHER',subscribed:false}]})]){
+  const f=fixture({reference:!!ref,provider:(_,id)=>id===receiver?ref:empty});
+  const result=await f.bridge.handle(input);assert.equal(result.operation.state,'failed');
+  assert(f.state.calls.every(c=>c.endpoint==='get-user-status'));
+ }
+});
+test('status can release only a provably unsent legacy preflight and never activates it',async()=>{
+ const empty=status(false,false,{masters:[]});
+ let referenceOnline=false;
+ const f=fixture({reference:true,provider:(_,id)=>id===receiver?status(referenceOnline,true):empty});
+ await f.bridge.handle(input);
+ referenceOnline=true;
+ const op=f.state.ops[0];Object.assign(op,{state:'review_required',error_code:'UNEXPECTED_SUBSCRIPTION',observation:{isConnected:false,subscribed:false,lots:null}});
+ for(const code of ['CONNECTION_UNCONFIRMED','SUBSCRIPTION_UNCONFIRMED','UNEXPECTED_SUBSCRIPTION']){
+  op.error_code=code;const result=await f.bridge.handle({action:'status',memberId:member,sourceUserId:source,requestId});
+  assert.equal(result.operation.state,code==='UNEXPECTED_SUBSCRIPTION'?'failed':'review_required');
+ }
+ assert.equal(op.error_code,'PREFLIGHT_RETRY');assert(f.state.calls.every(c=>c.endpoint==='get-user-status'));
 });
