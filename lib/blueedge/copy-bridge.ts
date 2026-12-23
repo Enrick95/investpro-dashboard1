@@ -4,7 +4,7 @@ import { BridgeError } from '@/lib/blueedge/journal-bridge';
 
 type Obj=Record<string,unknown>;
 type Master={id:string;label:string;provider_master_id:string};
-type ProviderMaster={id:string;subscribed:boolean;lots:number;mode:'fixed'|'mirror'|null};
+type ProviderMaster={id:string;name?:string;subscribed:boolean;lots:number;mode:'fixed'|'mirror'|null};
 type ProviderStatus={connected:boolean;paused:boolean;masters:ProviderMaster[]};
 type Link={member_id:string;source_user_id:string;receiver_id:string;provider_user_id:string;platform:string;login:string;server:string;last_request_id:string;connected:boolean};
 type Observation={isConnected:boolean;isPaused:boolean;subscribed:boolean;lots:number|null;lotMode:string|null;observedAt:string};
@@ -18,6 +18,8 @@ const OP_COLUMNS='member_id,request_id,fingerprint,master_id,provider_master_id,
 const unavailable=()=>new BridgeError(503,'COPY_UNAVAILABLE','La connexion à la copie est momentanément indisponible.');
 const invalid=()=>new BridgeError(400,'INVALID_REQUEST','La demande de copie est invalide.');
 const obj=(v:unknown):v is Obj=>!!v&&typeof v==='object'&&!Array.isArray(v);
+// The dashboard uses upper-case GUIDs, the partner API can return either case.
+const sourceId=(id:string)=>UUID.test(id.toLowerCase())?id.toUpperCase():id;
 const text=(v:unknown,max:number):v is string=>typeof v==='string'&&v.length>0&&v.length<=max&&!/[\x00-\x1f\x7f]/.test(v);
 function exact(value:Obj,required:string[],optional:string[]=[]){if(required.some(k=>!Object.hasOwn(value,k))||Object.keys(value).some(k=>!required.includes(k)&&!optional.includes(k)))throw invalid();}
 function configured(){return /^[a-f0-9]{64}$/.test(process.env.BLUEEDGE_BRIDGE_SECRET??'')&&text(process.env.STH_PARTNER_LICENSE,4096);}
@@ -55,10 +57,10 @@ export async function copyPartnerCall(endpoint:string,user:string,payload:Obj,de
   if(body.errorMessage){const e=body.errorMessage.toLowerCase();throw new CopyProviderError(e.includes('busy')?'BUSY':e.includes('license')||e.includes('wrong service')?'LICENCE':e.includes('maximum limit')?'CAPACITY':e.includes('server not found')?'SERVER':'PROVIDER_REJECTED',false);}
   if(typeof body.isTradingAccountConnected!=='boolean'||typeof body.isPaused!=='boolean'||!Array.isArray(body.masterAccountsList)||body.masterAccountsList.length>500)throw new CopyProviderError('UNKNOWN_RESULT',true);
   const seen=new Set<string>();const masters:ProviderMaster[]=body.masterAccountsList.map((m:unknown)=>{
-   if(!obj(m)||!text(m.id,200)||seen.has(m.id)||typeof m.userIsSubscribed!=='boolean'||!['fixed','mirror',null,undefined].includes(m.lotMode as string|null|undefined))throw new CopyProviderError('UNKNOWN_RESULT',true);
+   if(!obj(m)||!text(m.id,200)||seen.has(sourceId(m.id))||typeof m.userIsSubscribed!=='boolean'||!['fixed','mirror',null,undefined].includes(m.lotMode as string|null|undefined))throw new CopyProviderError('UNKNOWN_RESULT',true);
    const lots=typeof m.lots==='number'?m.lots:typeof m.lots==='string'&&/^\d+(?:\.\d+)?$/.test(m.lots)?Number(m.lots):NaN;
-   if(!Number.isFinite(lots)||lots<0||lots>1000000)throw new CopyProviderError('UNKNOWN_RESULT',true);seen.add(m.id);
-   return {id:m.id,subscribed:m.userIsSubscribed,lots,mode:(m.lotMode??null) as ProviderMaster['mode']};
+   if(!Number.isFinite(lots)||lots<0||lots>1000000)throw new CopyProviderError('UNKNOWN_RESULT',true);seen.add(sourceId(m.id));
+   return {id:sourceId(m.id),...(text(m.name,200)?{name:m.name}:{}),subscribed:m.userIsSubscribed,lots,mode:(m.lotMode??null) as ProviderMaster['mode']};
   });return {connected:body.isTradingAccountConnected,paused:body.isPaused,masters};
  }catch(error){if(error instanceof CopyProviderError)throw error;throw new CopyProviderError('UNKNOWN_RESULT',true);}
 }
@@ -82,6 +84,31 @@ export class CopyBridge{
  // The provider may return an empty catalogue for a brand new receiver.
  // Cross-check only the approved owner's connected receiver, never another
  // customer's accounts. No subscription or credential is sent by this probe.
+ // Only probes an operator-declared source. No subscriber data, provider IDs or
+ // account lists are exposed in the catalogue. A probe cannot place orders.
+ private async verifyDirect(db:SupabaseClient){
+  const q=await db.from('blueedge_copy_masters').select('id,owner_id,provider_master_id,direct_name,verified_at,verification').eq('enabled',true);
+  sql(q.error);
+  for(const entry of q.data??[]){
+   if(!entry.direct_name||!UUID.test(entry.owner_id)||!text(entry.provider_master_id,200))continue;
+   if(Date.now()-Date.parse(entry.verified_at||'')<90000)continue;
+   let verdict='no_reference';
+   const ref=await db.from('copier_receivers').select('provider_user_id').eq('user_id',entry.owner_id).eq('status','connected')
+    .order('last_connected_at',{ascending:false,nullsFirst:false}).limit(1).maybeSingle();
+   sql(ref.error);
+   if(ref.data&&UUID.test(ref.data.provider_user_id)){
+    const live=await this.deps.provider('get-user-status',ref.data.provider_user_id,{},Date.now()+8500);
+    const matches=live.masters.filter(m=>m.id===entry.provider_master_id);
+    const byName=live.masters.filter(m=>m.name?.trim().toLowerCase()===entry.direct_name.trim().toLowerCase());
+    verdict=!live.connected?'reference_offline':!matches.length?(byName.length?'id_mismatch':'source_absent'):
+      (matches.length!==1||byName.length!==1||byName[0]!==matches[0])?'name_mismatch':
+       live.masters.length!==1?'multiple_sources':'verified';
+   }
+   const result=await db.from('blueedge_copy_masters').update({verified_at:new Date().toISOString(),verification:verdict})
+    .eq('id',entry.id).eq('enabled',true).eq('owner_id',entry.owner_id).eq('provider_master_id',entry.provider_master_id).eq('direct_name',entry.direct_name);
+   sql(result.error);
+  }
+ }
  private async firstSource(db:SupabaseClient,master:Master,deadline:number):Promise<string>{
   const approved=await this.catalog(db);
   if(approved.length!==1||approved[0].id!==master.id||approved[0].provider_master_id!==master.provider_master_id)return 'INITIAL_ROUTING_UNCONFIRMED';
@@ -139,7 +166,7 @@ export class CopyBridge{
  }
  async handle(input:Obj):Promise<Obj>{
   if(!configured())throw unavailable();const db=this.deps.db();
-  if(input.action==='catalog'){exact(input,['action']);const masters=await this.catalog(db);return {configured:true,maxLots:maxLots(),masters:masters.map(({id,label})=>({id,label}))};}
+  if(input.action==='catalog'){exact(input,['action']);await this.verifyDirect(db);const masters=await this.catalog(db);return {configured:true,maxLots:maxLots(),masters:masters.map(({id,label})=>({id,label}))};}
   if(typeof input.memberId!=='string'||!(/^[a-f0-9]{24}$/.test(input.memberId))||typeof input.sourceUserId!=='string'||!UUID.test(input.sourceUserId))throw invalid();
   const member=input.memberId,source=input.sourceUserId,deadline=Date.now()+100000;
   if(input.action==='status'){
