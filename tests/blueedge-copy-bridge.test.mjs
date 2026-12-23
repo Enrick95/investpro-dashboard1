@@ -31,7 +31,7 @@ function fixture(options={}){
    if(op&&op.fingerprint!==p.p_fingerprint)return {data:null,error:{message:'blueedge_request_conflict'}};
    if(op&&op.state!=='connected')return {data:plain({link,operation:op,execute:false}),error:null};
    if(!link){link={member_id:member,source_user_id:source,receiver_id:receiver,provider_user_id:provider,platform:'MT5',login:'123456',server:'Broker-Live',last_request_id:p.p_request,connected:false};state.links.push(link);}
-   if(!op){op={member_id:member,request_id:p.p_request,fingerprint:p.p_fingerprint,master_id:master.id,provider_master_id:'APPROVED',lots:p.p_lots,state:'prepared',lease_token:p.p_token,needs_connect:!link.connected,error_code:'',observation:null,reconcile_after:new Date(Date.now()+130000).toISOString()};state.ops.push(op);}else{Object.assign(op,{state:'prepared',needs_connect:false,lease_token:p.p_token});}
+   if(!op){op={member_id:member,request_id:p.p_request,fingerprint:p.p_fingerprint,master_id:p.p_master,provider_master_id:'APPROVED',lots:p.p_lots,state:'prepared',lease_token:p.p_token,needs_connect:!link.connected,error_code:'',observation:null,reconcile_after:new Date(Date.now()+130000).toISOString()};state.ops.push(op);}else{Object.assign(op,{state:'prepared',needs_connect:false,lease_token:p.p_token});}
    return {data:plain({link,operation:op,execute:true}),error:null};
   }
   assert.equal(name,'blueedge_copy_transition');const op=state.ops.find(x=>x.request_id===p.p_request),link=state.links[0];assert.equal(op.state,p.p_expected);Object.assign(op,{state:p.p_state,error_code:p.p_code});if(p.p_observation){op.observation=p.p_observation;link.connected=p.p_observation.isConnected;}return {data:plain({link,operation:op}),error:null};
@@ -160,7 +160,7 @@ test('operator source probe is read only at the partner and verifies both name a
   [[{id:'REPLACED',name:'Source',subscribed:true}],'id_mismatch'],
   [[{id:'APPROVED',name:'Wrong',subscribed:true}],'name_mismatch'],
   [[{id:'OTHER',name:'Other'}],'source_absent'],
-  [[{id:'APPROVED',name:'Source'},{id:'UNKNOWN',name:'More'}],'multiple_sources']
+  [[{id:'APPROVED',name:'Source'},{id:'UNKNOWN',name:'More'}],'verified']
  ]){
   const direct={...master,enabled:true,owner_id:proof,direct_name:'Source'};
   const f=fixture({direct,reference:true,provider:async()=>status(true,false,{masters:list})});
@@ -174,11 +174,39 @@ test('operator source probe is read only at the partner and verifies both name a
 });
 
 test('receiver availability and operator source availability are independent; the check never connects',async()=>{
- for(const [masters,expected] of [[[],'reference_offline'],[[{id:'APPROVED',name:'Source',subscribed:false}],'verified'],[[{id:'APPROVED',name:'Source'},{id:'x',name:'y'}],'multiple_sources']]){
+ for(const [masters,expected] of [[[],'reference_offline'],[[{id:'APPROVED',name:'Source',subscribed:false}],'verified'],[[{id:'APPROVED',name:'Source'},{id:'x',name:'y'}],'verified']]){
   const direct={...master,enabled:true,owner_id:proof,direct_name:'Source'};
   const f=fixture({direct,reference:true,provider:async()=>status(false,false,{masters})});
   await f.bridge.handle({action:'catalog'});
   assert.equal(direct.verification,expected);
   assert.deepEqual(f.state.calls.map(c=>c.endpoint),['get-user-status']);
+ }
+});
+
+test('native master on a shared licence uses only the approved id, never a sibling, and protects a new receiver on an anomalous reply',async()=>{
+ for(const scenario of ['normal','wrong-name','foreign-before','foreign-after','empty-before','unapproved']){
+  const direct={...master,id:'direct-test',enabled:true,owner_id:proof,direct_name:'Selected',verified_at:new Date().toISOString(),verification:scenario==='unapproved'?'unverified':'verified'};
+  const f=fixture({direct,provider:async(ep,id,payload)=>{
+   const first=ep==='get-user-status';
+   const foreign=(first&&scenario==='foreign-before')||(!first&&scenario==='foreign-after');
+   const masters=[{id:'OTHER',name:'Other',subscribed:foreign,lots:.01,mode:'fixed'},{id:'APPROVED',name:scenario==='wrong-name'?'Unexpected':'Selected',subscribed:ep==='join-master-account',lots:.03,mode:'fixed'}];
+   return status(!first,false,{masters:scenario==='empty-before'&&first?[]:masters,paused:ep==='set-paused'});
+  }});
+  f.state.masters=[direct];
+  const response=await f.bridge.handle({...input,masterId:direct.id});
+  const calls=f.state.calls;
+  if(['normal','empty-before'].includes(scenario)){
+   assert.equal(response.connection.state,'active');
+   assert.deepEqual(calls.map(c=>c.endpoint),['get-user-status','connect-customer-copier','join-master-account']);
+   assert.deepEqual(plain(calls[2].payload.MasterAccounts),[{id:'APPROVED',lots:.03,lotMode:'fixed'}]);
+  }else if(scenario==='foreign-after'){
+   assert.deepEqual(calls.map(c=>c.endpoint),['get-user-status','connect-customer-copier','set-paused']);
+   assert.deepEqual(plain(calls[2].payload),{Paused:true});
+   assert.equal(response.connection.state,'review_required');
+   assert.equal(response.operation.errorCode,'FOREIGN_PAUSED');
+  }else{
+   assert.deepEqual(calls.map(c=>c.endpoint),['get-user-status']);
+   assert.notEqual(response.connection.state,'active');
+  }
  }
 });
