@@ -18,8 +18,8 @@ function fixture(options={}){
  class Query{
   constructor(table){this.table=table;this.filters=[];}
   order(){return this;}limit(){return this;}select(){return this;}eq(k,v){this.filters.push([k,v]);return this;}update(value){this.patch=value;return this;}
-  execute(){let rows=this.table==='blueedge_copy_masters'?[{...master,enabled:true,owner_id:proof}]:this.table==='blueedge_journal_members'?[{member_id:member,source_user_id:source,identity_proof:proof}]:this.table==='blueedge_copy_links'?state.links:this.table==='blueedge_copy_operations'?state.ops:this.table==='copier_receivers'?[...state.links.map(l=>({id:l.receiver_id,user_id:l.source_user_id,...l})),...(options.reference?[{user_id:proof,status:'connected',provider_user_id:receiver}]:[])]:[];
-   rows=rows.filter(r=>this.filters.every(([k,v])=>r[k]===v));if(this.patch&&this.table==='blueedge_copy_operations')for(const row of rows)Object.assign(row,this.patch);return {data:plain(rows),error:null};}
+  execute(){let rows=this.table==='blueedge_copy_masters'?[options.direct??{...master,enabled:true,owner_id:proof}]:this.table==='blueedge_journal_members'?[{member_id:member,source_user_id:source,identity_proof:proof}]:this.table==='blueedge_copy_links'?state.links:this.table==='blueedge_copy_operations'?state.ops:this.table==='copier_receivers'?[...state.links.map(l=>({id:l.receiver_id,user_id:l.source_user_id,...l})),...(options.reference?[{user_id:proof,status:'connected',provider_user_id:receiver}]:[])]:[];
+   rows=rows.filter(r=>this.filters.every(([k,v])=>r[k]===v));if(this.patch&&['blueedge_copy_masters','blueedge_copy_operations'].includes(this.table))for(const row of rows)Object.assign(row,this.patch);return {data:plain(rows),error:null};}
   async maybeSingle(){const r=this.execute();return {...r,data:r.data[0]??null};}then(a,b){return Promise.resolve(this.execute()).then(a,b);}
  }
  const db={from:t=>new Query(t),auth:{admin:{async getUserById(id){return {data:{user:{id,email:'blueedge-'+member+'@members.fxblueedge.invalid',email_confirmed_at:null,banned_until:'2126-01-01T00:00:00Z',app_metadata:{source:'blueedge_bridge',blueedge_member_id:member,blueedge_identity_proof:proof}}},error:null};},async createUser(x){state.creates.push(x);throw Error('UNEXPECTED_AUTH_CREATE');}}},async rpc(name,p){state.rpc.push({name,p});
@@ -152,4 +152,23 @@ test('status can release only a provably unsent legacy preflight and never activ
   assert.equal(result.operation.state,code==='UNEXPECTED_SUBSCRIPTION'?'failed':'review_required');
  }
  assert.equal(op.error_code,'PREFLIGHT_RETRY');assert(f.state.calls.every(c=>c.endpoint==='get-user-status'));
+});
+
+test('operator source probe is read only at the partner and verifies both name and ID',async()=>{
+ for(const [list,result] of [
+  [[{id:'APPROVED',name:'source',subscribed:true}],'verified'],
+  [[{id:'REPLACED',name:'Source',subscribed:true}],'id_mismatch'],
+  [[{id:'APPROVED',name:'Wrong',subscribed:true}],'name_mismatch'],
+  [[{id:'OTHER',name:'Other'}],'source_absent'],
+  [[{id:'APPROVED',name:'Source'},{id:'UNKNOWN',name:'More'}],'multiple_sources']
+ ]){
+  const direct={...master,enabled:true,owner_id:proof,direct_name:'Source'};
+  const f=fixture({direct,reference:true,provider:async()=>status(true,false,{masters:list})});
+  const catalog=await f.bridge.handle({action:'catalog'});
+  assert.equal(direct.verification,result);
+  assert.deepEqual(f.state.calls.map(c=>c.endpoint),['get-user-status']);
+  assert.ok(!JSON.stringify(catalog).includes('APPROVED'));
+  await f.bridge.handle({action:'catalog'});
+  assert.equal(f.state.calls.length,1);
+ }
 });
