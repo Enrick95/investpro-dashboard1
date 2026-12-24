@@ -10,7 +10,7 @@ type Link={member_id:string;source_user_id:string;receiver_id:string;provider_us
 type Observation={isConnected:boolean;isPaused:boolean;subscribed:boolean;lots:number|null;lotMode:string|null;observedAt:string};
 type Operation={member_id:string;request_id:string;fingerprint:string;master_id:string;provider_master_id:string;lots:number|string;state:string;lease_token:string;needs_connect:boolean;error_code:string;observation:Observation|null;reconcile_after:string};
 type Snapshot={link:Link;operation:Operation};
-type Dependencies={db:()=>SupabaseClient;provider:(endpoint:string,user:string,payload:Obj,deadline:number)=>Promise<ProviderStatus>};
+type Dependencies={db:()=>SupabaseClient;provider:typeof copyPartnerCall};
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const STATES=['prepared','connecting','connected','subscribing','confirmed','failed','uncertain','review_required'];
 const LINK_COLUMNS='member_id,source_user_id,receiver_id,provider_user_id,platform,login,server,last_request_id,connected';
@@ -41,14 +41,19 @@ export class CopyBeforeIntentError extends BridgeError {
 
 
 /** Fixed destination and request format from https://socialtradehub.com/partners/. */
-export async function copyPartnerCall(endpoint:string,user:string,payload:Obj,deadline:number):Promise<ProviderStatus>{
+const CATALOG_ATTEMPT_MS=15000;
+const CATALOG_BUDGET_MS=25000;
+export async function copyPartnerCall(endpoint:string,user:string,payload:Obj,deadline:number,purpose?:'catalog'):Promise<ProviderStatus>{
  if(endpoint==='set-paused'&&(payload.Paused!==true||Object.keys(payload).length!==1))throw new CopyProviderError('NOT_CONFIGURED',false);
  if(!['get-user-status','connect-customer-copier','join-master-account','set-paused'].includes(endpoint)||!UUID.test(user)||!configured())throw new CopyProviderError('NOT_CONFIGURED',false);
- const timeout=Math.min(endpoint==='get-user-status'?10000:endpoint==='connect-customer-copier'?45000:30000,deadline-Date.now());
+ const catalogRead=endpoint==='get-user-status'&&purpose==='catalog';
+ const timeout=Math.min(catalogRead?CATALOG_ATTEMPT_MS:endpoint==='get-user-status'?10000:endpoint==='connect-customer-copier'?45000:30000,deadline-Date.now());
  if(timeout<1000)throw new CopyProviderError('DEADLINE',false);
+ const signal=AbortSignal.timeout(timeout);
  try{
   const response=await fetch('https://socialtradehubapp.com/Partner/'+endpoint,{method:'POST',redirect:'error',cache:'no-store',headers:{'Content-Type':'application/json','Accept':'application/json'},
-   body:JSON.stringify({...payload,UserID:user,PartnerLicense:process.env.STH_PARTNER_LICENSE}),signal:AbortSignal.timeout(timeout)});
+   body:JSON.stringify({...payload,UserID:user,PartnerLicense:process.env.STH_PARTNER_LICENSE}),signal});
+  if(catalogRead&&[408,502,503,504].includes(response.status))throw new CopyProviderError('CATALOG_TRANSIENT',true);
   if(!response.ok||!/^application\/json(?:;|$)/i.test(response.headers.get('content-type')??''))throw new CopyProviderError('UNKNOWN_RESULT',true);
   const reader=response.body?.getReader();if(!reader)throw new CopyProviderError('UNKNOWN_RESULT',true);
   const chunks:Uint8Array[]=[];let size=0;
@@ -63,7 +68,11 @@ export async function copyPartnerCall(endpoint:string,user:string,payload:Obj,de
    if(!Number.isFinite(lots)||lots<0||lots>1000000)throw new CopyProviderError('UNKNOWN_RESULT',true);seen.add(sourceId(m.id));
    return {id:sourceId(m.id),...(text(m.name,200)?{name:m.name}:{}),subscribed:m.userIsSubscribed,lots,mode:(m.lotMode??null) as ProviderMaster['mode']};
   });return {connected:body.isTradingAccountConnected,paused:body.isPaused,masters};
- }catch(error){if(error instanceof CopyProviderError)throw error;throw new CopyProviderError('UNKNOWN_RESULT',true);}
+ }catch(error){
+  if(error instanceof CopyProviderError)throw error;
+  if(catalogRead&&(signal.aborted||(obj(error)&&error.name==='TimeoutError')))throw new CopyProviderError('CATALOG_TRANSIENT',true);
+  throw new CopyProviderError('UNKNOWN_RESULT',true);
+ }
 }
 
 export class CopyBridge{
@@ -87,6 +96,17 @@ export class CopyBridge{
  // customer's accounts. No subscription or credential is sent by this probe.
  // Only probes an operator-declared source. No subscriber data, provider IDs or
  // account lists are exposed in the catalogue. A probe cannot place orders.
+ private async readSourceCatalog(referenceId:string){
+  // Only retry this read of the operator's catalogue. A member operation or
+  // a provider mutation must never be replayed after an ambiguous response.
+  const deadline=Date.now()+CATALOG_BUDGET_MS;
+  const read=()=>this.deps.provider('get-user-status',referenceId,{},deadline,'catalog');
+  try{return await read();}
+  catch(error){
+   if(!(error instanceof CopyProviderError)||error.code!=='CATALOG_TRANSIENT'||deadline-Date.now()<1000)throw error;
+   return read();
+  }
+ }
  private async verifyDirect(db:SupabaseClient){
   const q=await db.from('blueedge_copy_masters').select('id,owner_id,provider_master_id,direct_name,verified_at,verification').eq('enabled',true);
   sql(q.error);
@@ -98,7 +118,7 @@ export class CopyBridge{
     .order('last_connected_at',{ascending:false,nullsFirst:false}).limit(1).maybeSingle();
    sql(ref.error);
    if(ref.data&&UUID.test(ref.data.provider_user_id)){
-    const live=await this.deps.provider('get-user-status',ref.data.provider_user_id,{},Date.now()+8500);
+    const live=await this.readSourceCatalog(ref.data.provider_user_id);
     const matches=live.masters.filter(m=>m.id===entry.provider_master_id);
     const byName=live.masters.filter(m=>m.name?.trim().toLowerCase()===entry.direct_name.trim().toLowerCase());
     // Connection is a property of the reference receiver. The source catalogue
