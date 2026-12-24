@@ -10,8 +10,8 @@ const input={action:'activate',memberId:member,sourceUserId:source,requestId,mas
 const status=(connected=false,subscribed=false,extra={})=>({connected,paused:false,masters:[{id:'APPROVED',subscribed,lots:0.03,mode:subscribed?'fixed':null}],...extra});
 const plain=x=>JSON.parse(JSON.stringify(x));
 class BridgeError extends Error{constructor(status,code,message){super(message);this.status=status;this.code=code;}}
-function compile(file,modules,env,network=()=>{throw Error('NETWORK_FORBIDDEN');}){
- const module={exports:{}};vm.runInNewContext(ts.transpileModule(fs.readFileSync(new URL('../'+file,import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText,{module,exports:module.exports,Buffer,Request,Response,Headers,TextDecoder,AbortSignal,Date,process:{env},fetch:network,console:{log(){throw Error('NO_LOGGING');},error(){throw Error('NO_LOGGING');}},require(name){assert(Object.hasOwn(modules,name),name);return modules[name];}});return module.exports;
+function compile(file,modules,env,network=()=>{throw Error('NETWORK_FORBIDDEN');},clock=Date,abortSignal=AbortSignal){
+ const module={exports:{}};vm.runInNewContext(ts.transpileModule(fs.readFileSync(new URL('../'+file,import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText,{module,exports:module.exports,Buffer,Request,Response,Headers,TextDecoder,AbortSignal:abortSignal,Date:clock,process:{env},fetch:network,console:{log(){throw Error('NO_LOGGING');},error(){throw Error('NO_LOGGING');}},require(name){assert(Object.hasOwn(modules,name),name);return modules[name];}});return module.exports;
 }
 function fixture(options={}){
  const state={links:[],ops:[],calls:[],rpc:[],masters:[master],creates:[],releases:0};
@@ -37,7 +37,7 @@ function fixture(options={}){
   assert.equal(name,'blueedge_copy_transition');const op=state.ops.find(x=>x.request_id===p.p_request),link=state.links[0];assert.equal(op.state,p.p_expected);Object.assign(op,{state:p.p_state,error_code:p.p_code});if(p.p_observation){op.observation=p.p_observation;link.connected=p.p_observation.isConnected;}return {data:plain({link,operation:op}),error:null};
  }};
  const env={BLUEEDGE_BRIDGE_SECRET:'12'.repeat(32),STH_PARTNER_LICENSE:'TEST-PARTNER-LICENSE',...options.env};
- const api=compile('lib/blueedge/copy-bridge.ts',{'node:crypto':crypto,'@supabase/supabase-js':{createClient:()=>db},'@/lib/blueedge/journal-bridge':{BridgeError}},env,options.network);
+ const api=compile('lib/blueedge/copy-bridge.ts',{'node:crypto':crypto,'@supabase/supabase-js':{createClient:()=>db},'@/lib/blueedge/journal-bridge':{BridgeError}},env,options.network,options.clock,options.abortSignal);
  const providerCall=async(endpoint,id,payload)=>{state.calls.push({endpoint,id,payload});if(options.provider)return options.provider(endpoint,id,payload,api,state);return endpoint==='get-user-status'?status():endpoint==='connect-customer-copier'?status(true):status(true,true);};
  return {...api,db,state,bridge:new api.CopyBridge({db:()=>db,provider:providerCall})};
 }
@@ -209,4 +209,64 @@ test('native master on a shared licence uses only the approved id, never a sibli
    assert.notEqual(response.connection.state,'active');
   }
  }
+});
+
+test('catalogue retries only the operator read within 25 seconds and still verifies the exact source',async()=>{
+ for(const outcome of ['verified','id_mismatch','timeout']){
+  let now=Date.now();
+  const clock=class extends Date{static now(){return now;}};
+  const direct={...master,enabled:true,owner_id:proof,direct_name:'Source'};
+  const waits=[];
+  const f=fixture({direct,reference:true,clock,abortSignal:{timeout:ms=>({ms,aborted:false})},network:async(url,init)=>{
+   assert.equal(url,'https://socialtradehubapp.com/Partner/get-user-status');
+   assert.deepEqual(JSON.parse(init.body),{UserID:receiver,PartnerLicense:'TEST-PARTNER-LICENSE'});
+   waits.push(init.signal.ms);
+   if(waits.length===1||outcome==='timeout'){
+    now+=init.signal.ms;init.signal.aborted=true;throw Error('timeout');
+   }
+   const id=outcome==='verified'?'APPROVED':'REPLACED';
+   return Response.json({isTradingAccountConnected:true,isPaused:false,masterAccountsList:[{id,name:'Source',userIsSubscribed:true,lots:0.03}],errorMessage:''});
+  }});
+  const bridge=new f.CopyBridge({db:()=>f.db,provider:f.copyPartnerCall});
+  const result=bridge.handle({action:'catalog'});
+  if(outcome==='timeout'){
+   await assert.rejects(result,e=>e.code==='CATALOG_TRANSIENT');
+   assert.equal(direct.verified_at,undefined);
+   assert.equal(direct.verification,undefined);
+  }else{
+   await result;assert.equal(direct.verification,outcome);
+  }
+  assert.deepEqual(waits,[15000,10000]);
+  assert.equal(f.state.ops.length,0);
+ }
+});
+
+test('only transient catalogue failures get a second read, never refusals or malformed data',async()=>{
+ for(const [reply,code,attempts] of [
+  [()=>new Response(null,{status:504}),'CATALOG_TRANSIENT',2],
+  [()=>new Response(null,{status:403}),'UNKNOWN_RESULT',1],
+  [()=>Response.json({errorMessage:'Invalid Partner License'}),'LICENCE',1],
+  [()=>Response.json({errorMessage:''}),'UNKNOWN_RESULT',1],
+ ]){
+  let count=0;
+  const direct={...master,enabled:true,owner_id:proof,direct_name:'Source'};
+  const f=fixture({direct,reference:true,network:async()=>{count++;return reply();}});
+  const bridge=new f.CopyBridge({db:()=>f.db,provider:f.copyPartnerCall});
+  await assert.rejects(bridge.handle({action:'catalog'}),e=>e.code===code);
+  assert.equal(count,attempts);
+  assert.equal(direct.verified_at,undefined);
+  assert.equal(f.state.ops.length,0);
+ }
+});
+
+test('ordinary reads and trading writes keep their time limits and are never classified as catalogue retries',async()=>{
+ const waits=[];
+ const f=fixture({abortSignal:{timeout:ms=>({ms})},network:async(url,init)=>{
+  waits.push(init.signal.ms);throw new DOMException('timeout','TimeoutError');
+ }});
+ for(const endpoint of ['get-user-status','connect-customer-copier','join-master-account','set-paused']){
+  const payload=endpoint==='set-paused'?{Paused:true}:{};
+  await assert.rejects(f.copyPartnerCall(endpoint,provider,payload,Date.now()+60000),e=>e.code==='UNKNOWN_RESULT'&&e.uncertain);
+ }
+ assert.deepEqual(waits,[10000,45000,30000,30000]);
 });
