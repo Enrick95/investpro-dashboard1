@@ -29,7 +29,11 @@ def _find_app_dir() -> Path:
 
 
 APP_DIR = _find_app_dir()
-SESSION_PATH = APP_DIR / "data" / "support_account"
+# Compte Telegram utilisé : le support par défaut. TG_AGENT_ACCOUNT=perso sert seulement aux dossiers VIP du compte
+# perso d’Enrick (Dossiers-VIP-perso.command), avec sa propre session ; les relances restent sur le support.
+ACCOUNT = "perso" if os.getenv("TG_AGENT_ACCOUNT", "").strip().lower() == "perso" else "support"
+ACCOUNT_LABEL = "compte perso" if ACCOUNT == "perso" else "compte support"
+SESSION_PATH = APP_DIR / "data" / ("personal_account" if ACCOUNT == "perso" else "support_account")
 DB_PATH = APP_DIR / "data" / "followups.sqlite3"
 CONFIG_PATH = APP_DIR / "data" / "telegram_api.json"
 # Pseudos Telegram (hachés) des demandes VIP, essais et membres enregistrés sur le site.
@@ -1300,14 +1304,35 @@ async def sync_folders(apply: bool) -> None:
 
 
 # Dossiers « VIP » : les conversations privées des membres d’InvestPro Trading VIP, rangées dans des dossiers
-# Telegram du compte support. Telegram limite un dossier à 100 conversations (200 avec Premium) : au-delà, on
-# fait « VIP 1 », « VIP 2 »… Un membre à qui le support n’a jamais parlé en privé ne peut pas y apparaître.
+# Telegram du compte. Telegram limite un dossier à 100 conversations (200 avec Premium) : au-delà, on
+# fait « VIP 1 », « VIP 2 »… Un membre à qui le compte n’a jamais parlé en privé ne peut pas y apparaître.
+# Sur le compte perso, les dossiers s’appellent « VIP perso » : aucun risque de toucher un dossier « VIP » à lui.
 VIP_FOLDER_SIZE = {False: 100, True: 200}
-VIP_FOLDER_RE = re.compile(r"^VIP(?: (\d+))?$")
+VIP_FOLDER_PREFIX = "VIP perso" if ACCOUNT == "perso" else "VIP"
 
 
-def vip_folder_titles(count: int) -> list[str]:
-    return ["VIP"] if count <= 1 else [f"VIP {index}" for index in range(1, count + 1)]
+def vip_folder_titles(count: int, prefix: str | None = None) -> list[str]:
+    prefix = prefix or VIP_FOLDER_PREFIX
+    return [prefix] if count <= 1 else [f"{prefix} {index}" for index in range(1, count + 1)]
+
+
+def is_own_vip_folder(title: str, prefix: str | None = None) -> bool:
+    """Seuls les dossiers nommés exactement « VIP » ou « VIP 2 » (« VIP perso »… sur le compte perso) sont gérés ici."""
+    return re.fullmatch(re.escape(prefix or VIP_FOLDER_PREFIX) + r"(?: \d+)?", title) is not None
+
+
+def support_contacts() -> set[int]:
+    """Personnes qui ont une conversation avec le compte support, d’après la dernière analyse."""
+    try:
+        conn = db_connect()
+    except (OSError, sqlite3.Error):
+        return set()
+    try:
+        return {row["peer_id"] for row in conn.execute("SELECT peer_id FROM contacts")}
+    except sqlite3.Error:
+        return set()
+    finally:
+        conn.close()
 
 
 def known_vip_members() -> set[int]:
@@ -1333,7 +1358,8 @@ def folder_title(dialog_filter) -> str:
 async def vip_folders(apply: bool) -> dict:
     """Range dans des dossiers « VIP » les conversations privées des membres du groupe InvestPro Trading VIP.
 
-    Ne touche qu’aux dossiers nommés exactement « VIP » ou « VIP 1 », « VIP 2 »… : les autres dossiers restent tels quels.
+    Ne touche qu’aux dossiers nommés exactement « VIP » ou « VIP 1 », « VIP 2 »… (« VIP perso »… sur le compte perso) :
+    les autres dossiers restent tels quels.
     Aucun message n’est envoyé. Sans `apply`, affiche seulement ce qui serait fait."""
     from telethon import errors, functions, types, utils
 
@@ -1346,7 +1372,7 @@ async def vip_folders(apply: bool) -> dict:
         groups = await load_vip_groups(client)
         reference = [group for group in groups if not group["extra"]]
         if not reference:
-            raise RuntimeError("Groupe « InvestPro Trading VIP » introuvable dans les conversations du compte support.")
+            raise RuntimeError(f"Groupe « InvestPro Trading VIP » introuvable dans les conversations du {ACCOUNT_LABEL}.")
         readable = [group for group in reference if not group["error"]]
         if not readable:
             group = reference[0]
@@ -1426,9 +1452,15 @@ async def vip_folders(apply: bool) -> dict:
 
         peers = [peer for entity, peer in candidates if entity.id in members or entity.id in confirmed]
         visible_without_chat = len(members - seen)
-        print(f"Membres VIP avec une conversation privée sur le compte support : {len(peers)}.")
+        print(f"Membres VIP avec une conversation privée sur le {ACCOUNT_LABEL} : {len(peers)}.")
+        if ACCOUNT == "perso":
+            support = support_contacts()
+            if support:
+                only_here = sum(1 for entity, _peer in candidates
+                                if (entity.id in members or entity.id in confirmed) and entity.id not in support)
+                print(f"Dont {only_here} sans conversation avec le compte support (absents des dossiers VIP du support).")
         if visible_without_chat > 0:
-            print(f"Membres sans conversation privée avec le support (Telegram ne peut pas les mettre dans un dossier) : "
+            print(f"Membres sans conversation privée avec ce compte (Telegram ne peut pas les mettre dans un dossier) : "
                   f"au moins {visible_without_chat}.")
         if not peers:
             print("Aucune conversation à ranger : aucun dossier créé.")
@@ -1441,7 +1473,7 @@ async def vip_folders(apply: bool) -> dict:
         result = await client(functions.messages.GetDialogFiltersRequest())
         existing = list(getattr(result, "filters", result))
         current_vip = {folder_title(item): item for item in existing
-                       if hasattr(item, "id") and VIP_FOLDER_RE.match(folder_title(item))}
+                       if hasattr(item, "id") and is_own_vip_folder(folder_title(item))}
         used_ids = {item.id for item in existing if hasattr(item, "id")}
         free_ids = (number for number in range(2, 256) if number not in used_ids)
         plan = []
@@ -1478,7 +1510,7 @@ async def vip_folders(apply: bool) -> dict:
         for item in obsolete:
             await client(functions.messages.UpdateDialogFilterRequest(id=item.id))
             print(f"Dossier « {folder_title(item)} » supprimé (il n’avait plus de raison d’être).")
-        print("Terminé : aucun message n’a été envoyé, seuls les dossiers VIP ont changé.")
+        print(f"Terminé sur le {ACCOUNT_LABEL} : aucun message n’a été envoyé, seuls les dossiers « {VIP_FOLDER_PREFIX} » ont changé.")
         return {"members": len(members | confirmed), "conversations": len(peers), "folders": done}
     finally:
         await client.disconnect()

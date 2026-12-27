@@ -187,3 +187,26 @@ def test_unreadable_member_list_is_an_error(env):
     with pytest.raises(RuntimeError, match="droits administrateur requis"):
         asyncio.run(cli.vip_folders(apply=True))
     assert client.filter_updates == []
+
+
+def test_own_folder_names():
+    assert cli.is_own_vip_folder("VIP", "VIP") and cli.is_own_vip_folder("VIP 2", "VIP")
+    assert not cli.is_own_vip_folder("VIP perso", "VIP") and not cli.is_own_vip_folder("TEJ.GRPVIP", "VIP")
+    assert cli.is_own_vip_folder("VIP perso 2", "VIP perso") and not cli.is_own_vip_folder("VIP 2", "VIP perso")
+    assert cli.vip_folder_titles(2, "VIP perso") == ["VIP perso 1", "VIP perso 2"]
+
+
+def test_personal_account_uses_its_own_folder_names_and_counts_people_unknown_to_support(env, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "ACCOUNT", "perso")
+    monkeypatch.setattr(cli, "ACCOUNT_LABEL", "compte perso")
+    monkeypatch.setattr(cli, "VIP_FOLDER_PREFIX", "VIP perso")
+    monkeypatch.setattr(cli, "support_contacts", lambda: {10})
+    client = env["client"]
+    setup_group(client, [10, 11, 12], [10, 11, 12])
+    client.filters = [existing_folder(4, "VIP", [InputPeerUser(user_id=99, access_hash=1)])]   # un dossier « VIP » à lui
+    result = asyncio.run(cli.vip_folders(apply=True))
+    assert result["folders"] == [{"title": "VIP perso", "count": 3}]
+    assert titles(client) == ["VIP", "VIP perso"]
+    assert [folder_id for folder_id, _ in client.filter_updates] == [2]      # son dossier « VIP » n’est pas touché
+    out = capsys.readouterr().out
+    assert "sur le compte perso : 3" in out and "Dont 2 sans conversation avec le compte support" in out
