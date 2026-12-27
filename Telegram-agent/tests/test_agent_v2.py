@@ -913,3 +913,17 @@ def test_a_test_account_that_blocked_the_support_gets_a_clear_message(env):
     client.send_error = errors.UserIsBlockedError(request=None)
     with pytest.raises(cli.SendFailed, match="a bloqué InvestPro Support"):
         asyncio.run(cli.send_test_messages("@enrick_test", sleep=no_wait))
+
+
+def test_someone_removed_from_the_vip_channel_is_not_treated_as_a_member(env):
+    """Telegram répond aussi pour un abonné retiré du canal (expulsé) : il doit recevoir sa relance comme les autres."""
+    from telethon.tl.types import ChannelParticipantBanned, ChatBannedRights, PeerUser
+    client = env["client"]
+    vip_channel(client)
+    kicked = ChannelParticipantBanned(peer=PeerUser(405), kicked_by=1, date=datetime.now(timezone.utc),
+                                      banned_rights=ChatBannedRights(until_date=None, view_messages=True), left=True)
+    client.participant[9001] = lambda pid: kicked if pid == ("input", 405) else False
+    ready_contact(405, "Ancien Membre", "ancienmembre")
+    state, stop = new_batch_state(), threading.Event()
+    asyncio.run(cli.send_batch([405], state, stop, pause=(0, 0), sleep=no_wait))
+    assert state["sent"] == 1 and state["members"] == 0

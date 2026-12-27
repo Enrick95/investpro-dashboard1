@@ -672,6 +672,18 @@ def is_reference_vip(title: str) -> bool:
     )
 
 
+def still_in_channel(response) -> bool:
+    """Réponse de Telegram pour un abonné du canal VIP : faux s’il en est sorti ou s’il en a été retiré.
+
+    Telegram répond aussi pour quelqu’un qui a été retiré du canal (expulsé) : ce n’est plus un membre."""
+    from telethon.tl import types
+
+    participant = getattr(response, "participant", None)
+    if isinstance(participant, types.ChannelParticipantLeft):
+        return False
+    return not (isinstance(participant, types.ChannelParticipantBanned) and participant.left)
+
+
 def is_vip_chat(title: str) -> bool:
     """Les chats VIP : être dedans veut aussi dire être membre, ils servent de sécurité en plus."""
     words = normalize(title)
@@ -751,8 +763,9 @@ async def check_vip_members(client, conn: sqlite3.Connection, groups: list[dict]
                 continue
             attempts += 1
             try:
-                await client(GetParticipantRequest(channel=group["entity"], participant=seen.get(peer_id, peer_id)))
-                member_of[peer_id] = group["title"]
+                response = await client(GetParticipantRequest(channel=group["entity"], participant=seen.get(peer_id, peer_id)))
+                if still_in_channel(response):
+                    member_of[peer_id] = group["title"]
             except errors.UserNotParticipantError:
                 pass
             except errors.FloodWaitError:
@@ -1131,8 +1144,9 @@ async def send_batch(peer_ids: list[int], state: dict, stop, pause: tuple[float,
                 member = next((group["title"] for group in groups if peer_id in group["ids"]), None)
                 if member is None and not reference["complete"]:
                     try:
-                        await client(GetParticipantRequest(channel=reference["entity"], participant=entity))
-                        member = reference["title"]
+                        response = await client(GetParticipantRequest(channel=reference["entity"], participant=entity))
+                        if still_in_channel(response):
+                            member = reference["title"]
                     except errors.UserNotParticipantError:
                         pass
                 if member:
@@ -1282,6 +1296,191 @@ async def sync_folders(apply: bool) -> None:
             print("Aucune modification faite. Relance avec `folder-sync --apply` pour confirmer les déplacements affichés.")
     finally:
         conn.close()
+        await client.disconnect()
+
+
+# Dossiers « VIP » : les conversations privées des membres d’InvestPro Trading VIP, rangées dans des dossiers
+# Telegram du compte support. Telegram limite un dossier à 100 conversations (200 avec Premium) : au-delà, on
+# fait « VIP 1 », « VIP 2 »… Un membre à qui le support n’a jamais parlé en privé ne peut pas y apparaître.
+VIP_FOLDER_SIZE = {False: 100, True: 200}
+VIP_FOLDER_RE = re.compile(r"^VIP(?: (\d+))?$")
+
+
+def vip_folder_titles(count: int) -> list[str]:
+    return ["VIP"] if count <= 1 else [f"VIP {index}" for index in range(1, count + 1)]
+
+
+def known_vip_members() -> set[int]:
+    """Contacts que la dernière analyse a trouvés dans le VIP (repli si Telegram ne répond plus)."""
+    try:
+        conn = db_connect()
+    except (OSError, sqlite3.Error):
+        return set()
+    try:
+        return {row["peer_id"] for row in conn.execute("SELECT peer_id FROM contacts WHERE vip_check='membre'")}
+    except sqlite3.Error:
+        return set()
+    finally:
+        conn.close()
+
+
+def folder_title(dialog_filter) -> str:
+    """Nom d’un dossier, que Telegram le donne en texte simple ou avec mise en forme."""
+    raw = getattr(dialog_filter, "title", None)
+    return str(getattr(raw, "text", raw) or "").strip()
+
+
+async def vip_folders(apply: bool) -> dict:
+    """Range dans des dossiers « VIP » les conversations privées des membres du groupe InvestPro Trading VIP.
+
+    Ne touche qu’aux dossiers nommés exactement « VIP » ou « VIP 1 », « VIP 2 »… : les autres dossiers restent tels quels.
+    Aucun message n’est envoyé. Sans `apply`, affiche seulement ce qui serait fait."""
+    from telethon import errors, functions, types, utils
+
+    client = telegram_client()
+    await client.start()
+    try:
+        me = await client.get_me()
+        premium = bool(getattr(me, "premium", False))
+        size = VIP_FOLDER_SIZE[premium]
+        groups = await load_vip_groups(client)
+        reference = [group for group in groups if not group["extra"]]
+        if not reference:
+            raise RuntimeError("Groupe « InvestPro Trading VIP » introuvable dans les conversations du compte support.")
+        readable = [group for group in reference if not group["error"]]
+        if not readable:
+            group = reference[0]
+            raise RuntimeError(f"Impossible de lire les membres de « {group['title']} » : {group['error']}.")
+        members: set[int] = set()
+        for group in reference:
+            if group["error"]:
+                print(f"« {group['title']} » : membres illisibles ({group['error']}), ignoré.")
+                continue
+            members |= group["ids"]
+            expected = group.get("expected")
+            print(f"« {group['title']} » : {len(group['ids'])} membre(s) lu(s)"
+                  + (f" (Telegram en annonce {expected})." if expected else "."))
+        members.discard(me.id)
+        if len(readable) > 1:
+            print(f"Membres VIP au total (sans doublon) : {len(members)}.")
+
+        # Toutes les conversations privées, les plus récentes d’abord : « VIP 1 » reçoit les plus actifs.
+        candidates: list = []
+        seen: set[int] = set()
+        async for dialog in client.iter_dialogs():
+            entity = dialog.entity
+            if not isinstance(entity, types.User) or entity.id in seen or entity.bot or entity.deleted or entity.is_self:
+                continue
+            try:
+                peer = utils.get_input_peer(entity)
+            except TypeError:
+                continue
+            seen.add(entity.id)
+            candidates.append((entity, peer))
+
+        # Un canal ne montre que ses 200 derniers abonnés : les autres conversations sont vérifiées une par une,
+        # comme pendant l’analyse. Si Telegram impose une longue pause, le dernier contrôle de l’analyse sert de repli.
+        confirmed: set[int] = set()
+        checker = next((group for group in readable if group["channel"] and not group["complete"]), None)
+        to_verify = [(entity, peer) for entity, peer in candidates if entity.id not in members]
+        if checker and to_verify:
+            from telethon.tl.functions.channels import GetParticipantRequest
+
+            print(f"Telegram ne montre qu’une partie des membres : vérification une par une de {len(to_verify)} autre(s) "
+                  "conversation(s) privée(s), cela peut prendre quelques minutes…")
+            known = known_vip_members()
+            attempts = failures = fallback = removed = 0
+            stopped = False
+            for entity, _peer in to_verify:
+                if stopped or (attempts >= 3 and failures == attempts):
+                    if entity.id in known:
+                        confirmed.add(entity.id)
+                        fallback += 1
+                    continue
+                attempts += 1
+                try:
+                    response = await client(GetParticipantRequest(channel=checker["entity"], participant=entity))
+                    if still_in_channel(response):
+                        confirmed.add(entity.id)
+                    else:
+                        removed += 1
+                except errors.UserNotParticipantError:
+                    pass
+                except errors.FloodWaitError:
+                    stopped = True
+                    if entity.id in known:
+                        confirmed.add(entity.id)
+                        fallback += 1
+                except Exception:
+                    failures += 1
+                    if entity.id in known:
+                        confirmed.add(entity.id)
+                        fallback += 1
+                if attempts % 200 == 0:
+                    print(f"… {attempts} vérifiée(s), {len(confirmed)} membre(s) trouvé(s) en plus.")
+            print(f"Vérification terminée : {len(confirmed)} membre(s) trouvé(s) en plus parmi {len(to_verify)} conversation(s).")
+            if removed:
+                print(f"{removed} ancien(s) membre(s) retiré(s) du canal ou parti(s) : pas mis dans les dossiers.")
+            if fallback:
+                print(f"Pour {fallback} conversation(s), Telegram n’a pas répondu : la dernière analyse de l’agent a servi.")
+
+        peers = [peer for entity, peer in candidates if entity.id in members or entity.id in confirmed]
+        visible_without_chat = len(members - seen)
+        print(f"Membres VIP avec une conversation privée sur le compte support : {len(peers)}.")
+        if visible_without_chat > 0:
+            print(f"Membres sans conversation privée avec le support (Telegram ne peut pas les mettre dans un dossier) : "
+                  f"au moins {visible_without_chat}.")
+        if not peers:
+            print("Aucune conversation à ranger : aucun dossier créé.")
+            return {"members": len(members | confirmed), "conversations": 0, "folders": []}
+
+        chunks = [peers[start:start + size] for start in range(0, len(peers), size)]
+        titles = vip_folder_titles(len(chunks))
+        print(f"Limite de ce compte : {size} conversations par dossier" + (" (Premium)." if premium else "."))
+
+        result = await client(functions.messages.GetDialogFiltersRequest())
+        existing = list(getattr(result, "filters", result))
+        current_vip = {folder_title(item): item for item in existing
+                       if hasattr(item, "id") and VIP_FOLDER_RE.match(folder_title(item))}
+        used_ids = {item.id for item in existing if hasattr(item, "id")}
+        free_ids = (number for number in range(2, 256) if number not in used_ids)
+        plan = []
+        for title, chunk in zip(titles, chunks):
+            folder = current_vip.get(title)
+            plan.append({"title": title, "id": folder.id if folder else None, "peers": chunk})
+            print(f"Dossier « {title} » : {len(chunk)} conversation(s)" + (" (mis à jour)." if folder else " (nouveau)."))
+        obsolete = [item for title, item in current_vip.items() if title not in titles]
+        for item in obsolete:
+            print(f"Dossier « {folder_title(item)} » : plus nécessaire, il sera supprimé.")
+
+        if not apply:
+            print("Aperçu seulement : aucun dossier n’a été modifié. Relance avec `vip-folders --apply` pour les créer.")
+            return {"members": len(members | confirmed), "conversations": len(peers),
+                    "folders": [{"title": step["title"], "count": len(step["peers"])} for step in plan]}
+
+        done = []
+        for step in plan:
+            folder_id = step["id"] if step["id"] is not None else next(free_ids)
+            dialog_filter = types.DialogFilter(
+                id=folder_id,
+                title=types.TextWithEntities(text=step["title"], entities=[]),
+                pinned_peers=[],
+                include_peers=step["peers"],
+                exclude_peers=[],
+            )
+            try:
+                await client(functions.messages.UpdateDialogFilterRequest(id=folder_id, filter=dialog_filter))
+            except errors.RPCError as exc:
+                raise RuntimeError(f"Telegram a refusé le dossier « {step['title']} » ({exc.message}). "
+                                   "S’il y a trop de dossiers, supprime-en un dans Telegram puis relance.") from exc
+            done.append({"title": step["title"], "count": len(step["peers"])})
+            print(f"Dossier « {step['title']} » prêt : {len(step['peers'])} conversation(s).")
+        for item in obsolete:
+            await client(functions.messages.UpdateDialogFilterRequest(id=item.id))
+            print(f"Dossier « {folder_title(item)} » supprimé (il n’avait plus de raison d’être).")
+        print("Terminé : aucun message n’a été envoyé, seuls les dossiers VIP ont changé.")
+        return {"members": len(members | confirmed), "conversations": len(peers), "folders": done}
+    finally:
         await client.disconnect()
 
 
@@ -1455,6 +1654,8 @@ def build_parser() -> argparse.ArgumentParser:
     sent_parser.add_argument("peer_id", type=int)
     folders_parser = sub.add_parser("folder-sync", help="Prévisualiser ou appliquer le classement aux dossiers Telegram existants.")
     folders_parser.add_argument("--apply", action="store_true", help="Appliquer les ajouts aux dossiers existants.")
+    vip_parser = sub.add_parser("vip-folders", help="Ranger les conversations des membres d’InvestPro Trading VIP dans des dossiers « VIP ».")
+    vip_parser.add_argument("--apply", action="store_true", help="Créer ou mettre à jour les dossiers (sinon : aperçu seulement).")
     dashboard_parser = sub.add_parser("dashboard", help="Lancer la plateforme locale dans ton navigateur.")
     dashboard_parser.add_argument("--port", type=int, default=8765)
     dashboard_parser.add_argument("--no-browser", action="store_true", help="Ne pas ouvrir le navigateur automatiquement.")
@@ -1483,6 +1684,9 @@ def main() -> None:
         elif args.command == "folder-sync":
             import asyncio
             asyncio.run(sync_folders(args.apply))
+        elif args.command == "vip-folders":
+            import asyncio
+            asyncio.run(vip_folders(args.apply))
         elif args.command == "draft":
             show_draft(args.peer_id, args.name)
         elif args.command == "dashboard":

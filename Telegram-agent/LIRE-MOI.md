@@ -20,6 +20,12 @@ Les membres des chats VIP sont aussi écartés (sécurité en plus, sans appel T
 
 Avant d’envoyer, l’agent écarte aussi les pseudos connus du site (`data/site-checks.json`, empreintes SHA-256 des pseudos Telegram) : demande d’accès VIP en attente, demande d’essai déjà faite, accès déjà accepté.
 
+Un abonné retiré du canal VIP (expulsé) ou qui en est parti n’est plus compté comme membre : Telegram répond quand même pour lui (`ChannelParticipantBanned` avec `left`, `ChannelParticipantLeft`), d’où `still_in_channel()` partout où l’agent vérifie un contact un par un. Les contacts déjà passés « actif » à tort avant ce correctif (27/12) gardent ce statut : l’analyse ne revérifie pas les « actif ».
+
+## Dossiers VIP
+
+Double-cliquer sur `Dossiers-VIP.command` (fermer d’abord la fenêtre de l’agent : le lanceur refuse sinon). La commande `tg-followup vip-folders --apply` range dans des dossiers Telegram « VIP 1 », « VIP 2 »… les conversations privées du compte support avec les membres actuels d’InvestPro Trading VIP. Le canal ne montre que ses 200 derniers abonnés : les autres conversations sont vérifiées une par une (2 à 3 minutes pour environ 1 100 conversations). Telegram limite un dossier à 200 conversations avec Premium (100 sans), et un membre sans conversation privée avec le support ne peut pas y figurer. Seuls les dossiers nommés exactement « VIP » ou « VIP n » sont modifiés ; aucun message n’est envoyé. Relancer la commande remet les dossiers à jour. Premier passage le 27/12/2026 : 336 membres, « VIP 1 » (200) et « VIP 2 » (136).
+
 ## Mise à jour sur le Mac
 
 Le paquet est installé dans le venv sans mode éditable : copier `src/telegram_followup/*` à la fois dans `src/telegram_followup/` et dans `.venv/lib/python3.9/site-packages/telegram_followup/` du dossier du Mac. Le Mac utilise Python 3.9 : garder une syntaxe compatible. La base `data/followups.sqlite3` se met à jour seule au lancement. Version actuelle : 5 (`AGENT_VERSION`, la même dans `app/dashboard/admin/telegram/AgentTelegram.tsx`) ; si les deux ne correspondent pas, l’admin demande de relancer l’agent.

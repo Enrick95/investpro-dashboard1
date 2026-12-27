@@ -5,8 +5,9 @@ from datetime import datetime, timedelta, timezone
 
 from telethon import errors
 from telethon.tl.functions.channels import GetParticipantRequest
-from telethon.tl.functions.messages import DeleteScheduledMessagesRequest
-from telethon.tl.types import Channel, Chat, ChatPhotoEmpty, User
+from telethon.tl.functions.messages import DeleteScheduledMessagesRequest, GetDialogFiltersRequest, UpdateDialogFilterRequest
+from telethon.tl.types import Channel, Chat, ChatPhotoEmpty, DialogFilterDefault, User
+from telethon.tl.types.messages import DialogFilters
 
 NOW = datetime.now(timezone.utc)
 
@@ -58,6 +59,9 @@ class FakeClient:
         self.calls_by_channel = {}
         self.connected = False
         self.flood_sleep_threshold = 60
+        self.me = User(id=1, first_name="Support", is_self=True, access_hash=1)
+        self.filters = []          # dossiers Telegram du compte (DialogFilter)
+        self.filter_updates = []   # (id, filtre ou None) dans l’ordre des appels
 
     def add(self, entity, messages):
         self.dialogs.append((entity, messages))
@@ -98,7 +102,18 @@ class FakeClient:
         for pid in self.visible.get(entity.id, []):
             yield user(pid, "x")
 
+    async def get_me(self):
+        return self.me
+
     async def __call__(self, request):
+        if isinstance(request, GetDialogFiltersRequest):
+            return DialogFilters(filters=[DialogFilterDefault()] + list(self.filters))
+        if isinstance(request, UpdateDialogFilterRequest):
+            self.filter_updates.append((request.id, request.filter))
+            self.filters = [item for item in self.filters if item.id != request.id]
+            if request.filter is not None:
+                self.filters.append(request.filter)
+            return True
         if isinstance(request, DeleteScheduledMessagesRequest):
             peer = _peer(request.peer)
             self.deleted_scheduled.append((peer, list(request.id)))
@@ -109,9 +124,13 @@ class FakeClient:
             self.calls_by_channel[request.channel.id] = self.calls_by_channel.get(request.channel.id, 0) + 1
             pid = request.participant.id if hasattr(request.participant, "id") else request.participant
             rule = self.participant.get(request.channel.id)
-            if rule is None or not rule(pid):
+            outcome = rule(pid) if rule is not None else False
+            if not outcome:
                 raise errors.UserNotParticipantError(request=None)
-            return object()
+            if outcome is True:
+                return object()
+            # Une règle peut rendre le type exact (ex. ChannelParticipantBanned pour quelqu’un retiré du canal).
+            return type("ParticipantResponse", (), {"participant": outcome})()
         raise AssertionError(f"Requête inattendue : {type(request).__name__}")
 
     def add_account(self, entity):
