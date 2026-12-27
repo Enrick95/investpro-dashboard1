@@ -74,8 +74,10 @@ def test_rerun_updates_own_folders_and_removes_extra_ones(env):
     client.filters = [existing_folder(7, "VIP 1"), existing_folder(8, "VIP 2"), existing_folder(9, "TEJ.GRPVIP")]
     asyncio.run(cli.vip_folders(apply=True))
     assert titles(client) == ["TEJ.GRPVIP", "VIP"]
+    # « VIP » reprend le numéro de « VIP 1 » (même place dans Telegram, pas de dossier en trop) ; « VIP 2 » part.
+    assert {cli.folder_title(item): item.id for item in client.filters}["VIP"] == 7
     deleted = [folder_id for folder_id, folder in client.filter_updates if folder is None]
-    assert sorted(deleted) == [7, 8]
+    assert deleted == [8]
 
 
 def test_rerun_with_same_layout_reuses_folder_ids(env):
@@ -196,17 +198,53 @@ def test_own_folder_names():
     assert cli.vip_folder_titles(2, "VIP perso") == ["VIP perso 1", "VIP perso 2"]
 
 
-def test_personal_account_uses_its_own_folder_names_and_counts_people_unknown_to_support(env, monkeypatch, capsys):
+@pytest.fixture
+def perso(monkeypatch):
     monkeypatch.setattr(cli, "ACCOUNT", "perso")
     monkeypatch.setattr(cli, "ACCOUNT_LABEL", "compte perso")
     monkeypatch.setattr(cli, "VIP_FOLDER_PREFIX", "VIP perso")
+
+
+def test_personal_account_leaves_people_already_followed_by_support_out(env, perso, monkeypatch, capsys):
     monkeypatch.setattr(cli, "support_contacts", lambda: {10})
     client = env["client"]
     setup_group(client, [10, 11, 12], [10, 11, 12])
     client.filters = [existing_folder(4, "VIP", [InputPeerUser(user_id=99, access_hash=1)])]   # un dossier « VIP » à lui
     result = asyncio.run(cli.vip_folders(apply=True))
-    assert result["folders"] == [{"title": "VIP perso", "count": 3}]
+    assert result["folders"] == [{"title": "VIP perso", "count": 2}]
     assert titles(client) == ["VIP", "VIP perso"]
     assert [folder_id for folder_id, _ in client.filter_updates] == [2]      # son dossier « VIP » n’est pas touché
+    folder = {cli.folder_title(item): item for item in client.filters}["VIP perso"]
+    assert sorted(peer.user_id for peer in folder.include_peers) == [11, 12]  # 10 a déjà une conversation avec le support
     out = capsys.readouterr().out
-    assert "sur le compte perso : 3" in out and "Dont 2 sans conversation avec le compte support" in out
+    assert "sur le compte perso : 3" in out
+    assert "laissés au support (pas de doublon) : 1" in out and "(seulement sur le compte perso) : 2" in out
+
+
+def test_personal_rerun_merges_old_folders_into_one(env, perso, monkeypatch):
+    monkeypatch.setattr(cli, "support_contacts", lambda: {10})
+    client = env["client"]
+    setup_group(client, [10, 11, 12], [10, 11, 12])
+    client.filters = [existing_folder(5, "VIP perso 1"), existing_folder(6, "VIP perso 2"), existing_folder(7, "VIP")]
+    asyncio.run(cli.vip_folders(apply=True))
+    assert {cli.folder_title(item): item.id for item in client.filters} == {"VIP perso": 5, "VIP": 7}
+    assert [folder_id for folder_id, folder in client.filter_updates if folder is None] == [6]
+
+
+def test_personal_folder_removed_when_everyone_is_followed_by_support(env, perso, monkeypatch):
+    monkeypatch.setattr(cli, "support_contacts", lambda: {10, 11})
+    client = env["client"]
+    setup_group(client, [10, 11], [10, 11])
+    client.filters = [existing_folder(5, "VIP perso"), existing_folder(7, "VIP")]
+    result = asyncio.run(cli.vip_folders(apply=True))
+    assert result["folders"] == [] and titles(client) == ["VIP"]
+
+
+def test_personal_account_refuses_without_support_list(env, perso, monkeypatch):
+    monkeypatch.setattr(cli, "support_contacts", lambda: set())
+    client = env["client"]
+    setup_group(client, [10, 11], [10, 11])
+    client.filters = [existing_folder(5, "VIP perso")]
+    with pytest.raises(RuntimeError, match="compte support illisible"):
+        asyncio.run(cli.vip_folders(apply=True))
+    assert client.filter_updates == []

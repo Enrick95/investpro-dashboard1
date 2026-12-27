@@ -1450,25 +1450,30 @@ async def vip_folders(apply: bool) -> dict:
             if fallback:
                 print(f"Pour {fallback} conversation(s), Telegram n’a pas répondu : la dernière analyse de l’agent a servi.")
 
-        peers = [peer for entity, peer in candidates if entity.id in members or entity.id in confirmed]
+        selected = [(entity, peer) for entity, peer in candidates if entity.id in members or entity.id in confirmed]
         visible_without_chat = len(members - seen)
-        print(f"Membres VIP avec une conversation privée sur le {ACCOUNT_LABEL} : {len(peers)}.")
+        print(f"Membres VIP avec une conversation privée sur le {ACCOUNT_LABEL} : {len(selected)}.")
         if ACCOUNT == "perso":
+            # Pas de doublon : quelqu’un qui a déjà une conversation avec le compte support reste au support (dossiers
+            # « VIP »), sinon il recevrait la même relance des deux comptes.
             support = support_contacts()
-            if support:
-                only_here = sum(1 for entity, _peer in candidates
-                                if (entity.id in members or entity.id in confirmed) and entity.id not in support)
-                print(f"Dont {only_here} sans conversation avec le compte support (absents des dossiers VIP du support).")
+            if not support:
+                raise RuntimeError("Liste des conversations du compte support illisible : dossiers « VIP perso » laissés tels quels, "
+                                   "pour ne pas y mettre des gens déjà suivis par le support. Ouvre une fois l’agent de relances "
+                                   "(il analyse le support), puis relance cette commande.")
+            kept = [(entity, peer) for entity, peer in selected if entity.id not in support]
+            print(f"Déjà en conversation avec le compte support, laissés au support (pas de doublon) : {len(selected) - len(kept)}.")
+            print(f"À ranger dans « {VIP_FOLDER_PREFIX} » (seulement sur le compte perso) : {len(kept)}.")
+            selected = kept
+        peers = [peer for _entity, peer in selected]
         if visible_without_chat > 0:
             print(f"Membres sans conversation privée avec ce compte (Telegram ne peut pas les mettre dans un dossier) : "
                   f"au moins {visible_without_chat}.")
-        if not peers:
-            print("Aucune conversation à ranger : aucun dossier créé.")
-            return {"members": len(members | confirmed), "conversations": 0, "folders": []}
 
         chunks = [peers[start:start + size] for start in range(0, len(peers), size)]
-        titles = vip_folder_titles(len(chunks))
-        print(f"Limite de ce compte : {size} conversations par dossier" + (" (Premium)." if premium else "."))
+        titles = vip_folder_titles(len(chunks)) if chunks else []
+        if chunks:
+            print(f"Limite de ce compte : {size} conversations par dossier" + (" (Premium)." if premium else "."))
 
         result = await client(functions.messages.GetDialogFiltersRequest())
         existing = list(getattr(result, "filters", result))
@@ -1476,14 +1481,25 @@ async def vip_folders(apply: bool) -> dict:
                        if hasattr(item, "id") and is_own_vip_folder(folder_title(item))}
         used_ids = {item.id for item in existing if hasattr(item, "id")}
         free_ids = (number for number in range(2, 256) if number not in used_ids)
+        # Un ancien dossier « VIP … » devenu inutile prête son numéro au nouveau : il garde sa place dans Telegram,
+        # et on ne bute jamais sur la limite du nombre de dossiers.
+        spare = [item for title, item in sorted(current_vip.items()) if title not in titles]
         plan = []
         for title, chunk in zip(titles, chunks):
             folder = current_vip.get(title)
+            if folder is None and spare:
+                old = spare.pop(0)
+                plan.append({"title": title, "id": old.id, "peers": chunk})
+                print(f"Dossier « {title} » : {len(chunk)} conversation(s) (remplace « {folder_title(old)} »).")
+                continue
             plan.append({"title": title, "id": folder.id if folder else None, "peers": chunk})
             print(f"Dossier « {title} » : {len(chunk)} conversation(s)" + (" (mis à jour)." if folder else " (nouveau)."))
-        obsolete = [item for title, item in current_vip.items() if title not in titles]
+        obsolete = spare
         for item in obsolete:
             print(f"Dossier « {folder_title(item)} » : plus nécessaire, il sera supprimé.")
+        if not plan and not obsolete:
+            print("Aucune conversation à ranger : aucun dossier créé.")
+            return {"members": len(members | confirmed), "conversations": 0, "folders": []}
 
         if not apply:
             print("Aperçu seulement : aucun dossier n’a été modifié. Relance avec `vip-folders --apply` pour les créer.")
