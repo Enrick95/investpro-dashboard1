@@ -35,3 +35,13 @@ Le paquet est installé dans le venv sans mode éditable : copier `src/telegram_
 ## Tests
 
 `python -m pytest tests` avec Telethon 1.45 disponible (dossier `libs/` à côté, ou installé). Un faux client Telegram construit avec les vrais types Telethon couvre l’analyse, le contrôle VIP, l’envoi et les routes HTTP.
+
+## Relance du dossier « VIP perso » (compte perso)
+
+`Relance-VIP-perso.command` envoie, depuis le compte perso, le message de `message-relance-VIP-perso.txt` (tel quel) à chaque
+conversation du dossier « VIP perso » (`relance-dossier`, campagne `blue-edge-2027`). D’abord un test dans les « Messages
+enregistrés », puis la liste ; rien ne part sans le OUI tapé par Enrick dans le Terminal. Un envoi toutes les 30 à 60 s, chaque
+message programmé « quand la personne ouvre Telegram » (tout de suite si elle cache son « vu pour la dernière fois »).
+Laissés de côté : qui a déjà reçu la campagne (suivi dans `data/relances_dossier_perso.sqlite3`, à part de la file du support),
+qui a une conversation avec le support, qui a dit stop, et à qui Enrick a déjà écrit « blue edge ». Arrêt immédiat si Telegram
+freine le compte ; relancer la commande reprend là où ça s’est arrêté, sans doublon. 80 envois par jour au plus.
