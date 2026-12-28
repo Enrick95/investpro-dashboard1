@@ -170,3 +170,55 @@ def test_missing_folder(perso):
     with pytest.raises(RuntimeError, match="introuvable ou vide"):
         run()
     assert perso.sent == []
+
+
+def test_preview_sends_nothing_not_even_the_test(perso, capsys):
+    perso.add(member(11), [Msg(False, "Salut", 2)])
+    perso.filters = [folder(4, "VIP perso", [11])]
+
+    async def never(_prompt):
+        raise AssertionError("pas de question en aperçu")
+
+    result = asyncio.run(cli.folder_relance("VIP perso", MESSAGE, "blue-edge-2027", 80, ("blue edge",), confirm=never, preview=True))
+    assert result["selected"] == 1 and perso.sent == []
+    assert "Aperçu seulement" in capsys.readouterr().out
+
+
+def test_already_confirmed_in_chat(perso, capsys):
+    perso.add(member(11), [Msg(False, "Salut", 2)])
+    perso.filters = [folder(4, "VIP perso", [11])]
+
+    async def no_wait(_seconds):
+        return None
+
+    result = asyncio.run(cli.folder_relance("VIP perso", MESSAGE, "blue-edge-2027", 80, ("blue edge",),
+                                            confirm=cli.already_confirmed, sleep=no_wait))
+    assert result["sent"] == 1 and recipients(perso) == ["me", 11]
+    assert "OUI (validé par Enrick avant le lancement)" in capsys.readouterr().out
+
+
+def test_cli_flags():
+    args = cli.build_parser().parse_args(["relance-dossier", "--dossier", "VIP perso", "--message-fichier", "m.txt",
+                                          "--campagne", "c", "--apercu", "--confirme"])
+    assert args.apercu and args.confirme and not args.tout_de_suite
+
+
+def test_whole_folder_sends_to_everyone_in_it(perso, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "support_contacts", lambda: set())          # pas besoin de la liste du support
+    perso.add(member(21), [Msg(False, "stop", 1)])
+    perso.add(member(22), [Msg(True, "Le VIP passe sur Blue Edge", 1)])
+    perso.add(member(23, deleted=True), [Msg(False, "…", 3)])
+    perso.add(member(24), [Msg(True, "Bon trade", 5)])
+    perso.filters = [folder(4, "VIP perso", [21, 22, 23, 24])]
+
+    async def no_wait(_seconds):
+        return None
+
+    result = asyncio.run(cli.folder_relance("VIP perso", MESSAGE, "blue-edge-2027", 80, ("blue edge",),
+                                            confirm=cli.already_confirmed, sleep=no_wait, whole_folder=True))
+    assert recipients(perso) == ["me", 21, 22, 24]                       # seul le compte supprimé est sauté
+    assert result["sent"] == 3
+    assert "Tout le dossier" in capsys.readouterr().out
+    perso.sent.clear()
+    assert asyncio.run(cli.folder_relance("VIP perso", MESSAGE, "blue-edge-2027", 80, (), confirm=cli.already_confirmed,
+                                          sleep=no_wait, whole_folder=True))["selected"] == 0   # jamais deux fois

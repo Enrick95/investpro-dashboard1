@@ -45,3 +45,4 @@ message programmé « quand la personne ouvre Telegram » (tout de suite si elle
 Laissés de côté : qui a déjà reçu la campagne (suivi dans `data/relances_dossier_perso.sqlite3`, à part de la file du support),
 qui a une conversation avec le support, qui a dit stop, et à qui Enrick a déjà écrit « blue edge ». Arrêt immédiat si Telegram
 freine le compte ; relancer la commande reprend là où ça s’est arrêté, sans doublon. 80 envois par jour au plus.
+`Apercu-relance-VIP-perso.command` montre la liste sans rien envoyer. Options : `--tout-le-dossier` (pas de tri : tout le dossier reçoit le message, sauf comptes supprimés et ceux qui l’ont déjà reçu), `--confirme` (Enrick a validé message et destinataires dans le chat : pas de question OUI). 28/12/2026 à 21:00 : Enrick a validé l’envoi de son message Blue Edge 2027 aux 71 du dossier, lancé avec ces deux options.

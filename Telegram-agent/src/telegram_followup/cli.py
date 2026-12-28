@@ -1569,9 +1569,15 @@ def _display_name(entity) -> str:
     return name or (f"@{entity.username}" if getattr(entity, "username", None) else f"Telegram {entity.id}")
 
 
+async def already_confirmed(prompt: str) -> str:
+    """Enrick a validé le message et les destinataires dans le chat avant le lancement : pas de question dans le Terminal."""
+    print(prompt + "OUI (validé par Enrick avant le lancement)")
+    return "OUI"
+
+
 async def folder_relance(folder: str, message: str, campaign: str, limit: int, told_terms: Iterable[str] = (),
                          when_online: bool = True, confirm=None, pause: tuple[float, float] | None = None,
-                         sleep=None, now: datetime | None = None) -> dict:
+                         sleep=None, now: datetime | None = None, preview: bool = False, whole_folder: bool = False) -> dict:
     """Relance les conversations du dossier `folder` (« VIP perso ») avec le message écrit par Enrick, tel quel.
 
     Personne ne reçoit deux fois la même campagne. Laissés de côté : qui a une conversation avec le compte support (pas de
@@ -1595,8 +1601,9 @@ async def folder_relance(folder: str, message: str, campaign: str, limit: int, t
     now = now or datetime.now(timezone.utc)
     told = [normalize(term) for term in told_terms if term.strip()]
 
-    support = support_contacts()
-    if not support:
+    # `whole_folder` : Enrick veut que tout le dossier reçoive le message (pas de tri « stop », déjà prévenu ou support).
+    support = set() if whole_folder else support_contacts()
+    if not whole_folder and not support:
         raise RuntimeError("Liste des conversations du compte support illisible : relance arrêtée, pour n’écrire à personne "
                            "qui est déjà suivi par le support. Ouvre une fois l’agent de relances, puis réessaie.")
     day_start = now.astimezone().replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
@@ -1632,10 +1639,13 @@ async def folder_relance(folder: str, message: str, campaign: str, limit: int, t
                 break
             if entity.id in done:
                 reason = "ont déjà reçu ce message"
-            elif entity.id in support:
-                reason = "sont en conversation avec le support (pas de doublon)"
             elif not _is_prospect_dialog(entity, User):
                 reason = "compte supprimé"
+            elif whole_folder:
+                selected.append((entity, _display_name(entity)))
+                continue
+            elif entity.id in support:
+                reason = "sont en conversation avec le support (pas de doublon)"
             else:
                 history = [item async for item in client.iter_messages(entity, limit=30)]
                 incoming = [item.message for item in history[:8] if not item.out and item.message]
@@ -1649,7 +1659,8 @@ async def folder_relance(folder: str, message: str, campaign: str, limit: int, t
                     continue
             skipped[reason] = skipped.get(reason, 0) + 1
 
-        print(f"Dossier « {folder} » : {len(wanted)} conversation(s).")
+        print(f"Dossier « {folder} » : {len(wanted)} conversation(s)."
+              + (" Tout le dossier, comme demandé par Enrick (pas de tri)." if whole_folder else ""))
         for reason, count in skipped.items():
             print(f"Laissés de côté : {count} qui {reason}.")
         if not selected:
@@ -1663,6 +1674,9 @@ async def folder_relance(folder: str, message: str, campaign: str, limit: int, t
         print(f"À relancer ({len(selected)}) : " + ", ".join(name for _, name in selected) + ".")
         if not complete:
             print(f"Les autres conversations du dossier attendront la prochaine fois (au plus {room} par lancement).")
+        if preview:
+            print("Aperçu seulement : rien n’est parti, pas même le test.")
+            return {"selected": len(selected), "sent": 0, "scheduled": 0, "failed": 0, "skipped": skipped, "stopped": "aperçu"}
 
         await client.send_message("me", with_whatsapp_link(text), link_preview=False)
         print()
@@ -1902,6 +1916,9 @@ def build_parser() -> argparse.ArgumentParser:
     relance_parser.add_argument("--nombre", type=int, default=30, help="Nombre maximum de personnes relancées ce coup-ci.")
     relance_parser.add_argument("--deja-dit", action="append", default=[], help="Sauter qui a déjà reçu de toi un message contenant ce mot.")
     relance_parser.add_argument("--tout-de-suite", action="store_true", help="Envoyer tout de suite au lieu d’attendre que la personne ouvre Telegram.")
+    relance_parser.add_argument("--apercu", action="store_true", help="Montrer la liste sans rien envoyer, pas même le test.")
+    relance_parser.add_argument("--confirme", action="store_true", help="Enrick a déjà validé message et destinataires : pas de question OUI.")
+    relance_parser.add_argument("--tout-le-dossier", action="store_true", help="Tout le dossier reçoit le message : pas de tri (stop, déjà prévenu, support).")
     dashboard_parser = sub.add_parser("dashboard", help="Lancer la plateforme locale dans ton navigateur.")
     dashboard_parser.add_argument("--port", type=int, default=8765)
     dashboard_parser.add_argument("--no-browser", action="store_true", help="Ne pas ouvrir le navigateur automatiquement.")
@@ -1940,7 +1957,9 @@ def main() -> None:
             except OSError as exc:
                 raise RuntimeError(f"Fichier du message introuvable : {args.message_fichier}") from exc
             asyncio.run(folder_relance(args.dossier, text, args.campagne, args.nombre, tuple(args.deja_dit),
-                                       when_online=not args.tout_de_suite))
+                                       when_online=not args.tout_de_suite, preview=args.apercu,
+                                       confirm=already_confirmed if args.confirme else None,
+                                       whole_folder=args.tout_le_dossier))
         elif args.command == "draft":
             show_draft(args.peer_id, args.name)
         elif args.command == "dashboard":
