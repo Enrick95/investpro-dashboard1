@@ -79,3 +79,14 @@ test("only malformed entries are dropped; the emergency list is used only when n
     assert.ok(emergency.some(item => item.id === bullwaves.id), "Bullwaves stays offered with the emergency list");
   }
 });
+
+test("the partner brokers STARTRADER and Kudotrade are offered on MT5, awaiting install on the hosting PC", () => {
+  const api = load({ METASYNC_HOSTED_BROKERS: JSON.stringify(installed) });
+  const list = Array.from(api.brokersWithStatus());
+  const star = list.filter(item => item.label === "STARTRADER");
+  assert.equal(star.length, 8);
+  assert.ok(star.every(item => item.platform === "MT5" && item.pending && /^fallback-mt5-startrader-[1-8]$/.test(item.id)));
+  assert.ok(star.some(item => item.server === "STARTRADERPrimeGlobal-Live"));
+  const kudo = list.filter(item => item.label === "Kudotrade");
+  assert.deepEqual(kudo.map(item => [item.id, item.platform, item.server, item.pending]), [["fallback-mt5-kudotrade-1", "MT5", "Kudo-Live", true]]);
+});
