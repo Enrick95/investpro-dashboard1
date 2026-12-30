@@ -34,6 +34,8 @@ const FALLBACK_GROUPS: BrokerGroup[] = [
   { platform: 'MT5', broker: 'OANDA', servers: ['OANDA-Live-1','OANDA-Demo-1','OANDA-Prop Trader','Oanda-Japan MT5 Live','Oanda-Japan MT5 Demo','OANDA_UK-Demo-1','OANDA_UK-Live-1','OANDA_SG-Demo-1','OANDA_SG-Live-1','OANDA_Canada-Demo-1','OANDA_Global-Demo-1','OANDA_Global-Live-1','OANDATMS-MT5'] },
   { platform: 'MT5', broker: 'AvaTrade', servers: ['AvaTradeMarkets-Demo 1-MT5','AvaTradeMarkets-Real 1-MT5'] },
   { platform: 'MT5', broker: 'MetaQuotes', servers: ['MetaQuotes-Demo'] },
+  { platform: 'MT5', broker: 'STARTRADER', servers: ['STARTRADERFinancial-Live','STARTRADERFinancial-Live02','STARTRADERFinancial-Live 3','STARTRADERFinancial-Live 4','STARTRADERFinancial-Live 5','STARTRADERFinancial-Live 6','STARTRADERPrimeGlobal-Live','STARTRADERFinancial-Demo'] },
+  { platform: 'MT5', broker: 'Kudotrade', servers: ['Kudo-Live'] },
 ];
 
 const BULLWAVES_MT5: Broker = {
