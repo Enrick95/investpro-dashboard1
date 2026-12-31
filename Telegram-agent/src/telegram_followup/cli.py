@@ -1586,7 +1586,8 @@ async def folders_report(targets: list[str], reference: list[str], campaign: str
             seen[uid] = seen.get(uid, 0) + 1
         both = members & ref_all
         detail = ", ".join(f"{len(members & ids)} dans « {ref} »" for ref, ids in ref_sets.items())
-        print(f"« {title} » : {len(members)} conversation(s), dont {len(both)} aussi dans les dossiers VIP ({detail}).")
+        print(f"« {title} » : {len(members)} conversation(s), dont {len(both)} aussi dans les dossiers VIP ({detail})."
+              + (f" Ont déjà reçu le message : {len(members & already)}." if campaign else ""))
         if flags:
             print(f"   Attention : ce dossier prend aussi automatiquement les {', '.join(flags)} : ceux-là ne sont pas comptés.")
         report["folders"][title] = {"count": len(members), "in_reference": len(both)}
@@ -1859,7 +1860,8 @@ async def folder_relance(folder, message: str, campaign: str, limit: int, told_t
         if stopped:
             print(f"Arrêt : {stopped} Les autres recevront le message au prochain lancement, personne ne l’aura deux fois.")
         return {"selected": len(selected), "sent": sent, "scheduled": scheduled, "failed": failed, "skipped": skipped,
-                "stopped": stopped, "more": not complete}
+                "stopped": stopped, "more": not complete, "campaign_total": len(done) + sent,
+                "remaining": max(0, len(wanted - done) - sent)}
     finally:
         await client.disconnect()
 
@@ -1898,6 +1900,15 @@ async def folder_relance_daily(folder: str, message: str, campaign: str, per_day
     sleep = sleep or asyncio.sleep
     agent_open = agent_open or agent_is_open
     totals = {"sent": 0, "scheduled": 0, "failed": 0, "stopped": None}
+    progress = APP_DIR / f"suivi-{campaign}.txt"
+
+    def note(line: str) -> None:   # chiffres seulement, aucun nom : sert au petit point quotidien
+        try:
+            with progress.open("a", encoding="utf-8") as handle:
+                handle.write(f"{datetime.now().astimezone():%d/%m %H:%M} : {line}\n")
+        except OSError:
+            pass
+
     first = True
     while True:
         if ACCOUNT != "perso" and agent_open():
@@ -1912,6 +1923,12 @@ async def folder_relance_daily(folder: str, message: str, campaign: str, per_day
         first = False
         for key in ("sent", "scheduled", "failed"):
             totals[key] += result.get(key, 0)
+        if result.get("day_full"):
+            note("quota du jour déjà atteint, prochaine série demain")
+        else:
+            note(f"série du jour : {result.get('sent', 0)} parti(s) dont {result.get('scheduled', 0)} programmé(s), "
+                 f"{result.get('failed', 0)} échec(s) ; total campagne {result.get('campaign_total', 0)} ; "
+                 f"reste {result.get('remaining', 0)}" + (f" ; ARRÊT : {result['stopped']}" if result.get("stopped") else ""))
         if result.get("stopped"):
             totals["stopped"] = result["stopped"]
             break
@@ -1927,6 +1944,8 @@ async def folder_relance_daily(folder: str, message: str, campaign: str, per_day
           + (f", {totals['failed']} pas envoyé(s)" if totals["failed"] else "") + ".")
     if totals["stopped"]:
         print("Campagne arrêtée avant la fin : relance la même commande plus tard, elle reprend sans doublon.")
+    else:
+        note("campagne terminée")
     return totals
 
 

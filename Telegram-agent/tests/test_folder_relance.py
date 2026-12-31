@@ -416,3 +416,25 @@ def test_folders_report_counts_campaign_sends_outside_the_folders(env, monkeypat
     report = asyncio.run(cli.folders_report(["Relance 1"], [], "c"))
     assert report["got_campaign"] == 1 and report["campaign_outside"] == 1
     assert "1 en dehors de ces dossiers" in capsys.readouterr().out
+
+
+def test_daily_campaign_writes_a_progress_file_with_numbers_only(env, monkeypatch, tmp_path):
+    from datetime import datetime, timedelta, timezone
+    client = env["client"]
+    support_setup(client, monkeypatch, tmp_path)
+    monkeypatch.setattr(cli, "APP_DIR", tmp_path)
+    for uid in (10, 11, 12):
+        client.add(member(uid), [Msg(False, "Salut", 2)])
+    client.filters = [folder(2, "Relance 1", [10, 11, 12])]
+    days = iter(range(10))
+
+    async def no_wait(_seconds):
+        return None
+
+    asyncio.run(cli.folder_relance_daily(["Relance 1"], MESSAGE, "prospects-2027", 2, (), sleep=no_wait, pause=(0, 0),
+                                         now_fn=lambda: datetime.now(timezone.utc) + timedelta(days=next(days)),
+                                         agent_open=lambda: False))
+    lines = (tmp_path / "suivi-prospects-2027.txt").read_text(encoding="utf-8").splitlines()
+    assert "total campagne 2 ; reste 1" in lines[0] and "total campagne 3 ; reste 0" in lines[1]
+    assert lines[-1].endswith("campagne terminée")
+    assert "Membre" not in "\n".join(lines)                                  # aucun nom
