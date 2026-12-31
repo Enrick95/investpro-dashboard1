@@ -46,3 +46,15 @@ Laissés de côté : qui a déjà reçu la campagne (suivi dans `data/relances_d
 qui a une conversation avec le support, qui a dit stop, et à qui Enrick a déjà écrit « blue edge ». Arrêt immédiat si Telegram
 freine le compte ; relancer la commande reprend là où ça s’est arrêté, sans doublon. 80 envois par jour au plus.
 `Apercu-relance-VIP-perso.command` montre la liste sans rien envoyer. Options : `--tout-le-dossier` (pas de tri : tout le dossier reçoit le message, sauf comptes supprimés et ceux qui l’ont déjà reçu), `--confirme` (Enrick a validé message et destinataires dans le chat : pas de question OUI). 28/12/2026 à 21:00 : Enrick a validé l’envoi de son message Blue Edge 2027 aux 71 du dossier, lancé avec ces deux options.
+
+## Relance des dossiers « Relance 1 » à « Relance 4 » (compte support)
+
+`Relance-support-prospects.command` (agent de relances fermé : même compte) envoie `message-relance-prospects-2027.txt` à tout
+« Relance 1 » à « Relance 4 » (799 personnes, aucune dans « VIP 1 »/« VIP 2 » d’après `Verif-doublons-relance.command`), sans tri
+à la demande d’Enrick, campagne `blue-edge-2027-prospects` : 100 par jour au plus (sa règle sur le support), une série tout de
+suite puis chaque jour à 12 h, chaque message programmé pour quand la personne ouvre Telegram, un envoi toutes les 30 à 60 s.
+Fermer la fenêtre arrête ; relancer reprend sans doublon. Les dossiers sont pris par leur nom exact (`--dossier` accepte plusieurs
+noms) : le 31/12 un premier lancement avec le préfixe « Relance » avait aussi pris un dossier « Relance » sans numéro, arrêté
+après 2 envois. `--sauf-vip` (écarter les membres du VIP) et `--apercu-test` (seul le test part) existent aussi.
+Le suivi est par compte : `data/relances_dossier_support.sqlite3` et `data/relances_dossier_perso.sqlite3`.
+

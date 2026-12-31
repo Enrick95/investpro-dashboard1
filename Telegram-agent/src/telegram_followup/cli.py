@@ -1532,10 +1532,86 @@ async def vip_folders(apply: bool) -> dict:
         await client.disconnect()
 
 
-# Relance d’un dossier Telegram depuis le compte perso (Relance-VIP-perso.command) : le message écrit par Enrick, à chaque
-# conversation du dossier. Qui a déjà reçu quoi est noté dans un fichier à part, jamais dans la file du support.
-FOLDER_RELANCES_PATH = APP_DIR / "data" / "relances_dossier_perso.sqlite3"
-FOLDER_RELANCE_MAX_PER_DAY = 80
+FOLDER_CATEGORY_FLAGS = {"contacts": "contacts", "non_contacts": "non-contacts", "groups": "groupes", "broadcasts": "canaux",
+                         "bots": "bots"}
+
+
+async def folders_report(targets: list[str], reference: list[str], campaign: str | None = None) -> dict:
+    """Compare des dossiers Telegram (« Relance 1 »… « Relance 4 ») à d’autres (« VIP 1 », « VIP 2 ») : lecture seule.
+
+    Compte les personnes de chaque dossier, les doublons entre eux, celles qui sont aussi dans les dossiers de référence et,
+    si `campaign` est donné, celles qui ont déjà reçu cette campagne depuis le compte perso. Rien n’est modifié ni envoyé."""
+    from telethon import functions
+
+    client = telegram_client()
+    await connect_client(client, interactive=True)   # lancé dans le Terminal : Telegram peut y redemander la connexion
+    try:
+        result = await client(functions.messages.GetDialogFiltersRequest())
+        folders = {folder_title(item): item for item in getattr(result, "filters", result) if hasattr(item, "id")}
+    finally:
+        await client.disconnect()
+
+    def people(title: str):
+        item = folders.get(title)
+        if item is None:
+            return None, []
+        peers = list(getattr(item, "pinned_peers", None) or []) + list(getattr(item, "include_peers", None) or [])
+        flags = [label for flag, label in FOLDER_CATEGORY_FLAGS.items() if getattr(item, flag, False)]
+        return {peer.user_id for peer in peers if hasattr(peer, "user_id")}, flags
+
+    missing = [title for title in targets + reference if title not in folders]
+    if missing:
+        print("Dossier(s) introuvable(s) : " + ", ".join(f"« {title} »" for title in missing) + ".")
+    ref_sets = {title: people(title)[0] for title in reference if title in folders}
+    ref_all = set().union(*ref_sets.values()) if ref_sets else set()
+    already = set()
+    if campaign:
+        try:
+            conn = folder_relances_db()
+            try:
+                already = {row[0] for row in conn.execute("SELECT peer_id FROM sends WHERE campaign=?", (campaign,))}
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            already = set()
+
+    print("Comparaison des dossiers (lecture seule : rien n’est modifié, rien n’est envoyé).")
+    seen: dict[int, int] = {}
+    report = {"folders": {}}
+    for title in targets:
+        members, flags = people(title)
+        if members is None:
+            continue
+        for uid in members:
+            seen[uid] = seen.get(uid, 0) + 1
+        both = members & ref_all
+        detail = ", ".join(f"{len(members & ids)} dans « {ref} »" for ref, ids in ref_sets.items())
+        print(f"« {title} » : {len(members)} conversation(s), dont {len(both)} aussi dans les dossiers VIP ({detail}).")
+        if flags:
+            print(f"   Attention : ce dossier prend aussi automatiquement les {', '.join(flags)} : ceux-là ne sont pas comptés.")
+        report["folders"][title] = {"count": len(members), "in_reference": len(both)}
+    everyone = set(seen)
+    doubles = sum(1 for count in seen.values() if count > 1)
+    in_ref = everyone & ref_all
+    got_campaign = everyone & already
+    clean = everyone - ref_all - already
+    print()
+    print(f"Total : {len(everyone)} personne(s) différente(s)" + (f", dont {doubles} présente(s) dans plusieurs de ces dossiers." if doubles else "."))
+    print(f"Aussi dans les dossiers VIP ({', '.join(f'« {ref} »' for ref in ref_sets)}) : {len(in_ref)}.")
+    if campaign:
+        where = "ce compte" if ACCOUNT == "support" else "ton compte perso"
+        print(f"Ont déjà reçu le message « {campaign} » depuis {where} : {len(got_campaign)}"
+              + (f" (et {len(already - everyone)} en dehors de ces dossiers)." if already - everyone else "."))
+    print(f"Sans aucun doublon : {len(clean)} personne(s).")
+    report.update({"total": len(everyone), "doubles": doubles, "in_reference": len(in_ref), "got_campaign": len(got_campaign),
+                   "clean": len(clean), "campaign_outside": len(already - everyone)})
+    return report
+
+
+# Relance d’un dossier Telegram (« VIP perso » sur le compte perso, « Relance 1 »… sur le support) : le message écrit par
+# Enrick, à chaque conversation du dossier. Qui a déjà reçu quoi est noté dans un fichier par compte, à part de la file de l’agent.
+FOLDER_RELANCES_PATH = APP_DIR / "data" / f"relances_dossier_{ACCOUNT}.sqlite3"
+FOLDER_RELANCE_MAX_PER_DAY = 100          # la règle d’Enrick pour les relances : 100 messages par jour au plus
 FOLDER_SEND_FAILURES = {
     "UserIsBlockedError": "il t’a bloqué",
     "YouBlockedUserError": "tu l’as bloqué",
@@ -1575,22 +1651,25 @@ async def already_confirmed(prompt: str) -> str:
     return "OUI"
 
 
-async def folder_relance(folder: str, message: str, campaign: str, limit: int, told_terms: Iterable[str] = (),
+async def folder_relance(folder, message: str, campaign: str, limit: int, told_terms: Iterable[str] = (),
                          when_online: bool = True, confirm=None, pause: tuple[float, float] | None = None,
-                         sleep=None, now: datetime | None = None, preview: bool = False, whole_folder: bool = False) -> dict:
-    """Relance les conversations du dossier `folder` (« VIP perso ») avec le message écrit par Enrick, tel quel.
+                         sleep=None, now: datetime | None = None, preview: bool = False, whole_folder: bool = False,
+                         skip_vip: bool = False, send_test: bool = True, preview_test: bool = False,
+                         daily: bool = False) -> dict:
+    """Relance les conversations du dossier `folder` (« VIP perso », ou « Relance » = « Relance 1 »… « Relance 4 ») avec le
+    message écrit par Enrick, tel quel.
 
-    Personne ne reçoit deux fois la même campagne. Laissés de côté : qui a une conversation avec le compte support (pas de
-    doublon), qui a demandé qu’on ne le relance plus, et à qui Enrick a déjà écrit un des mots de `told_terms`.
-    Un test part d’abord dans ses « Messages enregistrés » ; ensuite rien ne part sans le OUI tapé par Enrick.
-    Un envoi toutes les 30 à 60 s ; arrêt immédiat si Telegram freine le compte.
+    Personne ne reçoit deux fois la même campagne. Laissés de côté : sur le compte perso, qui a une conversation avec le
+    support (pas de doublon) ; avec `skip_vip`, qui est déjà membre du VIP ; qui a demandé qu’on ne le relance plus ; à qui
+    Enrick a déjà écrit un des mots de `told_terms`. Un test part d’abord dans ses « Messages enregistrés » ; ensuite rien ne
+    part sans le OUI d’Enrick. Un envoi toutes les 30 à 60 s ; arrêt immédiat si Telegram freine le compte.
+    `daily` : appelé chaque jour par folder_relance_daily, `limit` est alors le nombre maximum de la journée.
     """
     import asyncio
-    from telethon import functions
+    from telethon import errors, functions
+    from telethon.tl.functions.channels import GetParticipantRequest
     from telethon.tl.types import User
 
-    if ACCOUNT != "perso":
-        raise RuntimeError("Cette relance part du compte perso : lance Relance-VIP-perso.command.")
     text = (message or "").strip()
     if not text:
         raise RuntimeError("Le message est vide.")
@@ -1602,8 +1681,9 @@ async def folder_relance(folder: str, message: str, campaign: str, limit: int, t
     told = [normalize(term) for term in told_terms if term.strip()]
 
     # `whole_folder` : Enrick veut que tout le dossier reçoive le message (pas de tri « stop », déjà prévenu ou support).
-    support = set() if whole_folder else support_contacts()
-    if not whole_folder and not support:
+    check_support = ACCOUNT == "perso" and not whole_folder
+    support = support_contacts() if check_support else set()
+    if check_support and not support:
         raise RuntimeError("Liste des conversations du compte support illisible : relance arrêtée, pour n’écrire à personne "
                            "qui est déjà suivi par le support. Ouvre une fois l’agent de relances, puis réessaie.")
     day_start = now.astimezone().replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
@@ -1613,19 +1693,56 @@ async def folder_relance(folder: str, message: str, campaign: str, limit: int, t
         today = conn.execute("SELECT COUNT(*) FROM sends WHERE at >= ?", (day_start.isoformat(timespec="seconds"),)).fetchone()[0]
     finally:
         conn.close()
-    room = min(limit, FOLDER_RELANCE_MAX_PER_DAY - today)
+    room = (min(limit, FOLDER_RELANCE_MAX_PER_DAY) - today) if daily else min(limit, FOLDER_RELANCE_MAX_PER_DAY - today)
+    if preview:
+        room = limit   # un aperçu n’envoie rien : il peut passer tout le dossier en revue
     if room <= 0:
+        if daily:
+            print(f"Déjà {today} relances parties aujourd’hui de ce compte : la suite reprend demain.")
+            return {"selected": 0, "sent": 0, "scheduled": 0, "failed": 0, "skipped": {}, "stopped": None,
+                    "more": True, "day_full": True}
         raise RuntimeError(f"Déjà {today} relances parties aujourd’hui de ce compte : reprends demain pour le protéger.")
 
+    # Un ou plusieurs dossiers, par leur nom exact (« VIP perso » prend aussi « VIP perso 2 » s’il a fallu le découper).
+    names = [folder] if isinstance(folder, str) else list(folder)
+    label = ", ".join(f"« {name} »" for name in names)
     client = telegram_client()
     await connect_client(client, interactive=True)
     try:
         result = await client(functions.messages.GetDialogFiltersRequest())
-        wanted = {peer.user_id for item in getattr(result, "filters", result)
-                  if hasattr(item, "id") and is_own_vip_folder(folder_title(item), folder)
-                  for peer in item.include_peers if hasattr(peer, "user_id")}
+        matched = [item for item in getattr(result, "filters", result)
+                   if hasattr(item, "id") and any(is_own_vip_folder(folder_title(item), name) for name in names)]
+        wanted = {peer.user_id for item in matched
+                  for peer in list(getattr(item, "pinned_peers", None) or []) + list(item.include_peers)
+                  if hasattr(peer, "user_id")}
         if not wanted:
-            raise RuntimeError(f"Dossier « {folder} » introuvable ou vide sur le {ACCOUNT_LABEL}.")
+            raise RuntimeError(f"Dossier {label} introuvable ou vide sur le {ACCOUNT_LABEL}.")
+
+        vip_known: set[int] = set()
+        vip_checker = None
+        if skip_vip:   # pas de message « rejoins-nous » à quelqu’un qui est déjà dans le VIP
+            groups = await load_vip_groups(client)
+            reference = [group for group in groups if not group["extra"]]
+            if not reference:
+                raise RuntimeError("Canal « InvestPro Trading VIP » introuvable sur ce compte : impossible d’écarter les membres "
+                                   "du VIP, relance arrêtée.")
+            for group in groups:
+                vip_known |= group["ids"]
+            vip_checker = reference[0]
+
+        async def vip_member(entity):
+            if entity.id in vip_known:
+                return True
+            if vip_checker["complete"]:
+                return False
+            try:
+                return still_in_channel(await client(GetParticipantRequest(channel=vip_checker["entity"], participant=entity)))
+            except errors.UserNotParticipantError:
+                return False
+            except errors.FloodWaitError:
+                raise
+            except Exception:
+                return None
 
         skipped: dict[str, int] = {}
         selected = []
@@ -1646,6 +1763,8 @@ async def folder_relance(folder: str, message: str, campaign: str, limit: int, t
                 continue
             elif entity.id in support:
                 reason = "sont en conversation avec le support (pas de doublon)"
+            elif skip_vip and (member := await vip_member(entity)) is not False:
+                reason = "sont déjà membres du VIP" if member else "n’ont pas pu être vérifiés dans le VIP (laissés de côté par prudence)"
             else:
                 history = [item async for item in client.iter_messages(entity, limit=30)]
                 incoming = [item.message for item in history[:8] if not item.out and item.message]
@@ -1659,13 +1778,13 @@ async def folder_relance(folder: str, message: str, campaign: str, limit: int, t
                     continue
             skipped[reason] = skipped.get(reason, 0) + 1
 
-        print(f"Dossier « {folder} » : {len(wanted)} conversation(s)."
+        print(f"Dossier(s) {', '.join(f'« {folder_title(item)} »' for item in matched)} : {len(wanted)} conversation(s)."
               + (" Tout le dossier, comme demandé par Enrick (pas de tri)." if whole_folder else ""))
         for reason, count in skipped.items():
             print(f"Laissés de côté : {count} qui {reason}.")
         if not selected:
             print("Personne à relancer : aucun message n’est parti.")
-            return {"selected": 0, "sent": 0, "scheduled": 0, "failed": 0, "skipped": skipped, "stopped": None}
+            return {"selected": 0, "sent": 0, "scheduled": 0, "failed": 0, "skipped": skipped, "stopped": None, "more": False}
         print()
         print("Message, tel qu’il va partir :")
         print("-" * 50)
@@ -1674,13 +1793,21 @@ async def folder_relance(folder: str, message: str, campaign: str, limit: int, t
         print(f"À relancer ({len(selected)}) : " + ", ".join(name for _, name in selected) + ".")
         if not complete:
             print(f"Les autres conversations du dossier attendront la prochaine fois (au plus {room} par lancement).")
-        if preview:
+        if preview and not preview_test:
             print("Aperçu seulement : rien n’est parti, pas même le test.")
-            return {"selected": len(selected), "sent": 0, "scheduled": 0, "failed": 0, "skipped": skipped, "stopped": "aperçu"}
+            return {"selected": len(selected), "sent": 0, "scheduled": 0, "failed": 0, "skipped": skipped, "stopped": "aperçu",
+                    "more": not complete}
 
-        await client.send_message("me", with_whatsapp_link(text), link_preview=False)
-        print()
-        print("Test envoyé dans tes « Messages enregistrés » : regarde-le dans Telegram, c’est exactement ce qu’ils recevront.")
+        if send_test or preview_test:
+            await client.send_message("me", with_whatsapp_link(text), link_preview=False)
+            print()
+            print("Test envoyé dans tes « Messages enregistrés » : regarde-le dans Telegram, c’est exactement ce qu’ils recevront.")
+        if preview:
+            print("Aperçu : seul le test est parti, personne d’autre n’a rien reçu.")
+            print(f"Résumé : {len(selected)} à relancer sur {len(wanted)}"
+                  + "".join(f" ; {count} qui {reason}" for reason, count in skipped.items()) + ".")
+            return {"selected": len(selected), "sent": 0, "scheduled": 0, "failed": 0, "skipped": skipped, "stopped": "aperçu",
+                    "more": not complete}
         low, high = pause or BATCH_PAUSE_SECONDS
         minutes = max(1, round((len(selected) - 1) * (low + high) / 2 / 60))
         print(("Chaque message part quand la personne ouvre Telegram (tout de suite si elle cache son « vu pour la dernière fois »)."
@@ -1732,9 +1859,75 @@ async def folder_relance(folder: str, message: str, campaign: str, limit: int, t
         if stopped:
             print(f"Arrêt : {stopped} Les autres recevront le message au prochain lancement, personne ne l’aura deux fois.")
         return {"selected": len(selected), "sent": sent, "scheduled": scheduled, "failed": failed, "skipped": skipped,
-                "stopped": stopped}
+                "stopped": stopped, "more": not complete}
     finally:
         await client.disconnect()
+
+
+def agent_is_open() -> bool:
+    """L’agent de relances (plateforme sur le port 8765) utilise le même compte Telegram : on ne se connecte pas en même temps."""
+    import socket
+
+    try:
+        with socket.create_connection(("127.0.0.1", 8765), timeout=1):
+            return True
+    except OSError:
+        return False
+
+
+def seconds_until(hour: int, now: datetime | None = None) -> float:
+    """Secondes jusqu’à la prochaine fois qu’il est `hour` h pile, à l’heure de l’ordinateur."""
+    local = (now or datetime.now(timezone.utc)).astimezone()
+    target = local.replace(hour=hour, minute=0, second=0, microsecond=0)
+    if target <= local:
+        target += timedelta(days=1)
+    return (target - local).total_seconds()
+
+
+async def folder_relance_daily(folder: str, message: str, campaign: str, per_day: int, told_terms: Iterable[str] = (),
+                               when_online: bool = True, start_hour: int = 12, skip_vip: bool = False,
+                               whole_folder: bool = False, pause: tuple[float, float] | None = None, sleep=None,
+                               now_fn=None, agent_open=None) -> dict:
+    """Relance tout le dossier par séries de `per_day` personnes par jour (la règle d’Enrick sur le support : 100 par jour).
+
+    Une série tout de suite, puis une chaque jour à `start_hour` h, jusqu’à ce que tout le dossier ait reçu le message.
+    Lancé après le OUI d’Enrick dans le chat ; le test ne part qu’à la première série. Fermer la fenêtre arrête tout ;
+    relancer reprend là où on en était, sans doublon."""
+    import asyncio
+
+    sleep = sleep or asyncio.sleep
+    agent_open = agent_open or agent_is_open
+    totals = {"sent": 0, "scheduled": 0, "failed": 0, "stopped": None}
+    first = True
+    while True:
+        if ACCOUNT != "perso" and agent_open():
+            print("L’agent de relances est ouvert (il utilise le même compte) : je réessaie dans 10 minutes. "
+                  "Ferme sa fenêtre pour que la série parte.")
+            await sleep(600)
+            continue
+        current = now_fn() if now_fn else None
+        result = await folder_relance(folder, message, campaign, per_day, told_terms, when_online=when_online,
+                                      confirm=already_confirmed, pause=pause, sleep=sleep, now=current, send_test=first,
+                                      skip_vip=skip_vip, whole_folder=whole_folder, daily=True)
+        first = False
+        for key in ("sent", "scheduled", "failed"):
+            totals[key] += result.get(key, 0)
+        if result.get("stopped"):
+            totals["stopped"] = result["stopped"]
+            break
+        if not result.get("more"):
+            break
+        print()
+        print(f"Série du jour terminée ({totals['sent']} message(s) parti(s) depuis le début). Prochaine série demain à "
+              f"{start_hour} h, {per_day} personnes au plus : laisse le Mac allumé et cette fenêtre ouverte.")
+        await sleep(seconds_until(start_hour, current))
+    print()
+    print(f"Campagne « {campaign} » : {totals['sent']} message(s) parti(s) au total"
+          + (f", dont {totals['scheduled']} programmé(s) pour leur connexion" if totals["scheduled"] else "")
+          + (f", {totals['failed']} pas envoyé(s)" if totals["failed"] else "") + ".")
+    if totals["stopped"]:
+        print("Campagne arrêtée avant la fin : relance la même commande plus tard, elle reprend sans doublon.")
+    return totals
 
 
 def list_contacts(status: str | None = None) -> None:
@@ -1909,8 +2102,12 @@ def build_parser() -> argparse.ArgumentParser:
     folders_parser.add_argument("--apply", action="store_true", help="Appliquer les ajouts aux dossiers existants.")
     vip_parser = sub.add_parser("vip-folders", help="Ranger les conversations des membres d’InvestPro Trading VIP dans des dossiers « VIP ».")
     vip_parser.add_argument("--apply", action="store_true", help="Créer ou mettre à jour les dossiers (sinon : aperçu seulement).")
+    report_parser = sub.add_parser("folders-report", help="Comparer des dossiers Telegram (doublons), en lecture seule.")
+    report_parser.add_argument("--dossiers", nargs="+", required=True, help="Dossiers à vérifier (ex. « Relance 1 » « Relance 2 »).")
+    report_parser.add_argument("--contre", nargs="+", default=[], help="Dossiers de référence (ex. « VIP 1 » « VIP 2 »).")
+    report_parser.add_argument("--campagne", default=None, help="Compter aussi ceux qui ont déjà reçu cette campagne du compte perso.")
     relance_parser = sub.add_parser("relance-dossier", help="Compte perso : relancer les conversations d’un dossier avec un message écrit à l’avance.")
-    relance_parser.add_argument("--dossier", required=True, help="Nom du dossier Telegram (ex. « VIP perso »).")
+    relance_parser.add_argument("--dossier", nargs="+", required=True, help="Nom exact du ou des dossiers (ex. « Relance 1 » « Relance 2 »).")
     relance_parser.add_argument("--message-fichier", required=True, help="Fichier texte du message, envoyé tel quel.")
     relance_parser.add_argument("--campagne", required=True, help="Nom de la campagne : personne ne la reçoit deux fois.")
     relance_parser.add_argument("--nombre", type=int, default=30, help="Nombre maximum de personnes relancées ce coup-ci.")
@@ -1919,6 +2116,10 @@ def build_parser() -> argparse.ArgumentParser:
     relance_parser.add_argument("--apercu", action="store_true", help="Montrer la liste sans rien envoyer, pas même le test.")
     relance_parser.add_argument("--confirme", action="store_true", help="Enrick a déjà validé message et destinataires : pas de question OUI.")
     relance_parser.add_argument("--tout-le-dossier", action="store_true", help="Tout le dossier reçoit le message : pas de tri (stop, déjà prévenu, support).")
+    relance_parser.add_argument("--sauf-vip", action="store_true", help="Laisser de côté ceux qui sont déjà membres du VIP.")
+    relance_parser.add_argument("--apercu-test", action="store_true", help="Montrer la liste et envoyer seulement le test dans tes Messages enregistrés.")
+    relance_parser.add_argument("--par-jour", type=int, default=0, help="Envoyer tout le dossier, ce nombre de personnes par jour au plus.")
+    relance_parser.add_argument("--heure", type=int, default=12, help="Heure de départ de chaque série quotidienne (avec --par-jour).")
     dashboard_parser = sub.add_parser("dashboard", help="Lancer la plateforme locale dans ton navigateur.")
     dashboard_parser.add_argument("--port", type=int, default=8765)
     dashboard_parser.add_argument("--no-browser", action="store_true", help="Ne pas ouvrir le navigateur automatiquement.")
@@ -1950,16 +2151,27 @@ def main() -> None:
         elif args.command == "vip-folders":
             import asyncio
             asyncio.run(vip_folders(args.apply))
+        elif args.command == "folders-report":
+            import asyncio
+            asyncio.run(folders_report(args.dossiers, args.contre, args.campagne))
         elif args.command == "relance-dossier":
             import asyncio
             try:
                 text = Path(args.message_fichier).read_text(encoding="utf-8")
             except OSError as exc:
                 raise RuntimeError(f"Fichier du message introuvable : {args.message_fichier}") from exc
-            asyncio.run(folder_relance(args.dossier, text, args.campagne, args.nombre, tuple(args.deja_dit),
-                                       when_online=not args.tout_de_suite, preview=args.apercu,
-                                       confirm=already_confirmed if args.confirme else None,
-                                       whole_folder=args.tout_le_dossier))
+            if args.par_jour:
+                if not args.confirme:
+                    raise RuntimeError("L’envoi sur plusieurs jours part sans question : il faut --confirme (validé par Enrick).")
+                asyncio.run(folder_relance_daily(args.dossier, text, args.campagne, args.par_jour, tuple(args.deja_dit),
+                                                 when_online=not args.tout_de_suite, start_hour=args.heure,
+                                                 skip_vip=args.sauf_vip, whole_folder=args.tout_le_dossier))
+            else:
+                asyncio.run(folder_relance(args.dossier, text, args.campagne, args.nombre, tuple(args.deja_dit),
+                                           when_online=not args.tout_de_suite, preview=args.apercu or args.apercu_test,
+                                           preview_test=args.apercu_test,
+                                           confirm=already_confirmed if args.confirme else None,
+                                           whole_folder=args.tout_le_dossier, skip_vip=args.sauf_vip))
         elif args.command == "draft":
             show_draft(args.peer_id, args.name)
         elif args.command == "dashboard":
