@@ -438,3 +438,17 @@ def test_daily_campaign_writes_a_progress_file_with_numbers_only(env, monkeypatc
     assert "total campagne 2 ; reste 1" in lines[0] and "total campagne 3 ; reste 0" in lines[1]
     assert lines[-1].endswith("campagne terminée")
     assert "Membre" not in "\n".join(lines)                                  # aucun nom
+
+
+def test_wait_until_checks_the_clock_in_small_steps():
+    from datetime import datetime, timedelta, timezone
+    start = datetime(2027, 1, 1, 14, 0, tzinfo=timezone.utc)
+    now = [start]
+    waits = []
+
+    async def fake_sleep(seconds):
+        waits.append(seconds)
+        now[0] += timedelta(seconds=seconds) if len(waits) != 2 else timedelta(hours=10)   # le Mac dort 10 h
+
+    asyncio.run(cli._wait_until(start + timedelta(hours=2), fake_sleep, lambda: now[0]))
+    assert max(waits) <= 300 and len(waits) == 2        # réveil juste après la veille : pas 10 h de trop

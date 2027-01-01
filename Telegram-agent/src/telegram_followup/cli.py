@@ -1886,6 +1886,16 @@ def seconds_until(hour: int, now: datetime | None = None) -> float:
     return (target - local).total_seconds()
 
 
+async def _wait_until(target: datetime, sleep, clock) -> None:
+    """Attend l’heure `target` en regardant l’horloge par petits bouts : si le Mac se met en veille, l’attente ne se
+    rallonge pas d’autant (une seule longue attente, elle, reprendrait là où elle en était au réveil)."""
+    while True:
+        remaining = (target - clock()).total_seconds()
+        if remaining <= 0:
+            return
+        await sleep(min(remaining, 300))
+
+
 async def folder_relance_daily(folder: str, message: str, campaign: str, per_day: int, told_terms: Iterable[str] = (),
                                when_online: bool = True, start_hour: int = 12, skip_vip: bool = False,
                                whole_folder: bool = False, pause: tuple[float, float] | None = None, sleep=None,
@@ -1937,7 +1947,9 @@ async def folder_relance_daily(folder: str, message: str, campaign: str, per_day
         print()
         print(f"Série du jour terminée ({totals['sent']} message(s) parti(s) depuis le début). Prochaine série demain à "
               f"{start_hour} h, {per_day} personnes au plus : laisse le Mac allumé et cette fenêtre ouverte.")
-        await sleep(seconds_until(start_hour, current))
+        clock = now_fn or (lambda: datetime.now(timezone.utc))
+        start = current or clock()
+        await _wait_until(start + timedelta(seconds=seconds_until(start_hour, start)), sleep, clock)
     print()
     print(f"Campagne « {campaign} » : {totals['sent']} message(s) parti(s) au total"
           + (f", dont {totals['scheduled']} programmé(s) pour leur connexion" if totals["scheduled"] else "")
